@@ -59,6 +59,8 @@ export type { ToolExecutor } from "./resources/agent-tools.js";
 export { AgentsResource, messageParts, messageText, artifactText } from "./resources/agents.js";
 export type { CallOptions, TaskHandler, ReplyBuilder } from "./resources/agents.js";
 export { EnvironmentsResource } from "./resources/environments.js";
+export { SkillRegistryResource, skillsAvailable, splitSkillMd } from "./resources/skillRegistry.js";
+export type { SkillVersionResolved, SkillVersionLabels, GetSkillOptions, CreateSkillVersionOptions } from "./resources/skillRegistry.js";
 export { WorkflowsResource, Workflow, WorkflowRun, WorkflowStep } from "./resources/workflows.js";
 export type { StepCallOptions } from "./resources/workflows.js";
 export { RunsResource } from "./resources/runs.js";

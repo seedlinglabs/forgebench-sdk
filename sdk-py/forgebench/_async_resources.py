@@ -17,6 +17,7 @@ from ._resources import (
     MessageLike,
     _agent_message_body,
     _omit_none,
+    _split_skill_md,
     _policy_body,
     _parse_speech,
     _parse_transcription,
@@ -933,3 +934,50 @@ class AsyncWorkflow:
 
     def run(self) -> AsyncWorkflowRun:
         return AsyncWorkflowRun(self._t, self.slug, self._keys)
+
+
+class AsyncSkills:
+    """Async :class:`forgebench._resources.Skills`."""
+
+    def __init__(self, transport: AsyncTransport) -> None:
+        self._t = transport
+
+    async def list(self) -> List[Dict[str, Any]]:
+        return await self._t.request("GET", "/v1/skills")
+
+    async def get(
+        self, name: str, *, label: Optional[str] = None, version: Optional[int] = None, include_content: bool = False
+    ) -> Dict[str, Any]:
+        if label is not None and version is not None:
+            raise ValueError("pass either label or version, not both")
+        params = _omit_none(name=name, label=label, version=version)
+        if include_content:
+            params["include_content"] = "true"
+        return await self._t.request("GET", "/v1/skills/resolve", params=params)
+
+    async def create_version(
+        self, name: str, *, skill_md: str, description: Optional[str] = None, repository: str = "default"
+    ) -> Dict[str, Any]:
+        body, fm_description = _split_skill_md(skill_md)
+        description = description or fm_description
+        try:
+            current = await self.get(name, label="latest")
+        except NotFoundError:
+            if not description:
+                raise ValueError("a new skill needs a description (argument or SKILL.md frontmatter)")
+            created = await self._t.request("POST", "/v1/skills", json_body=_omit_none(
+                name=name, repository=repository, description=description, skill_md=body,
+            ))
+            return await self.get(created["install_name"] or f"{created['repository']}/{created['name']}", version=1)
+        published = await self._t.request(
+            "POST", f"/v1/skills/{seg(current['skill_id'])}/versions",
+            json_body=_omit_none(skill_md=body, description=description),
+        )
+        return await self.get(name, version=published["version"])
+
+    async def set_labels(self, name: str, version: int, labels: List[str]) -> List[Dict[str, Any]]:
+        current = await self.get(name, version=version)
+        return await self._t.request(
+            "PUT", f"/v1/skills/{seg(current['skill_id'])}/versions/{int(version)}/labels",
+            json_body={"labels": list(labels)},
+        )

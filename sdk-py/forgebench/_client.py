@@ -39,9 +39,10 @@ from ._async_resources import (
     AsyncVoice,
     AsyncWorkflow,
     AsyncEnvironments,
+    AsyncSkills,
     AsyncWorkflows,
 )
-from ._resources import Account, AgentTools, Agents, Audio, Chat, Environments, Runs, Voice, Workflow, Workflows
+from ._resources import Account, AgentTools, Agents, Audio, Chat, Environments, Runs, Skills, Voice, Workflow, Workflows
 from ._transport import (
     DEFAULT_BASE_URL,
     DEFAULT_MAX_RETRIES,
@@ -232,6 +233,7 @@ class Forgebench(_Tracing):
         self.environments = Environments(self._transport)
         self.agent_tools = AgentTools(self._transport)
         self.account = Account(self._transport)
+        self.skills = Skills(self._transport)
 
     @property
     def base_url(self) -> str:
@@ -304,6 +306,7 @@ class AsyncForgebench(_Tracing):
         self.environments = AsyncEnvironments(self._transport)
         self.agent_tools = AsyncAgentTools(self._transport)
         self.account = AsyncAccount(self._transport)
+        self.skills = AsyncSkills(self._transport)
 
     @property
     def base_url(self) -> str:

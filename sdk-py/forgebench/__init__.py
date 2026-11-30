@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from ._client import AsyncForgebench, Forgebench
 from ._async_resources import AsyncChatStream
-from ._resources import ChatStream, prompt_ref
+from ._resources import ChatStream, prompt_ref, skills_available
 from .skills import AsyncSkillsHook, Skill, SkillManifest, SkillsHook, SkillsUnavailableError, WebhookVerificationError, verify_webhook
 from ._trace import AUDIO_TRACE_ID_HEADER, PARENT_CALL_HEADER, SESSION_HEADER, TRACE_ID_HEADER, TURN_HEADER, new_trace_id, voice_headers
 from .tracing import Observation, TracingConfig, bind_context, observe
@@ -88,6 +88,7 @@ __all__ = [
     "TracingConfig",
     # streams
     "ChatStream",
+    "skills_available",
     "AsyncChatStream",
     # types
     "Agent",

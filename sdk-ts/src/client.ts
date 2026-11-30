@@ -36,6 +36,7 @@ import { AgentToolsResource } from "./resources/agent-tools.js";
 import { AudioResource } from "./resources/audio.js";
 import { VoiceResource } from "./resources/voice.js";
 import { EnvironmentsResource } from "./resources/environments.js";
+import { SkillRegistryResource } from "./resources/skillRegistry.js";
 import { Workflow, WorkflowsResource } from "./resources/workflows.js";
 import { resolveTracingConfig, type TracingOptions } from "./tracing/config.js";
 import type { Observation, ObservationUpdate, TraceUpdate } from "./tracing/observation.js";
@@ -94,6 +95,8 @@ export class Forgebench {
   readonly workflows: WorkflowsResource;
   /** Environments (dev, staging, prod): the stages agents are placed in and promoted through. */
   readonly environments: EnvironmentsResource;
+  /** The skills registry, in the shape of Langfuse's Skills API. */
+  readonly skills: SkillRegistryResource;
   /** The agent-facing governed tool call (MCP). Requires an agent credential. */
   readonly agentTools: AgentToolsResource;
 
@@ -127,6 +130,7 @@ export class Forgebench {
     this.metering = new MeteringResource(this.transport);
     this.workflows = new WorkflowsResource(this.transport);
     this.environments = new EnvironmentsResource(this.transport);
+    this.skills = new SkillRegistryResource(this.transport);
     this.agentTools = new AgentToolsResource(this.transport);
     this.audio = new AudioResource(this.transport);
     this.voice = new VoiceResource(this.transport);

@@ -1552,3 +1552,99 @@ class Workflow:
 
     def run(self) -> WorkflowRun:
         return WorkflowRun(self._t, self.slug, self._keys)
+
+
+def _split_skill_md(skill_md: str) -> Tuple[str, Optional[str]]:
+    """``(body, description)`` of a SKILL.md: the text below its frontmatter, and the
+    frontmatter's ``description`` when it has one. A body with no frontmatter is returned as is."""
+    text = skill_md or ""
+    if not text.startswith("---"):
+        return text.strip(), None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return text.strip(), None
+    description = None
+    for line in text[3:end].splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "description" and value.strip():
+            raw = value.strip()
+            try:
+                description = json.loads(raw) if raw.startswith('"') else raw.strip("'")
+            except ValueError:
+                description = raw
+    return text[end + 4:].strip(), description
+
+
+class Skills:
+    """The skills registry (``/v1/skills``) in the shape of Langfuse's Skills API.
+
+    ``get`` picks a version the way Langfuse does: ``version`` that number,
+    ``label`` the version carrying it (``"latest"`` is the newest), neither the
+    version labelled ``"production"``. A missing label raises ``NotFoundError``;
+    there is no fallback. ``name`` is the skill's Langfuse name, its install
+    folder, or ``"<repository>/<name>"``.
+
+    When Langfuse sync is on, every version and label here is mirrored to the
+    workspace's Langfuse project with the same version numbers.
+    """
+
+    def __init__(self, transport: SyncTransport) -> None:
+        self._t = transport
+
+    def list(self) -> List[Dict[str, Any]]:
+        return self._t.request("GET", "/v1/skills")
+
+    def get(
+        self, name: str, *, label: Optional[str] = None, version: Optional[int] = None, include_content: bool = False
+    ) -> Dict[str, Any]:
+        if label is not None and version is not None:
+            raise ValueError("pass either label or version, not both")
+        params = _omit_none(name=name, label=label, version=version)
+        if include_content:
+            params["include_content"] = "true"
+        return self._t.request("GET", "/v1/skills/resolve", params=params)
+
+    def create_version(
+        self, name: str, *, skill_md: str, description: Optional[str] = None, repository: str = "default"
+    ) -> Dict[str, Any]:
+        """Publish the next version of ``name``, creating the skill (in ``repository``) if it
+        does not exist. ``skill_md`` may be a whole SKILL.md: its frontmatter is dropped and
+        its ``description`` used when ``description`` is not given."""
+        body, fm_description = _split_skill_md(skill_md)
+        description = description or fm_description
+        try:
+            current = self.get(name, label="latest")
+        except NotFoundError:
+            if not description:
+                raise ValueError("a new skill needs a description (argument or SKILL.md frontmatter)")
+            created = self._t.request("POST", "/v1/skills", json_body=_omit_none(
+                name=name, repository=repository, description=description, skill_md=body,
+            ))
+            return self.get(created["install_name"] or f"{created['repository']}/{created['name']}", version=1)
+        published = self._t.request(
+            "POST", f"/v1/skills/{seg(current['skill_id'])}/versions",
+            json_body=_omit_none(skill_md=body, description=description),
+        )
+        return self.get(name, version=published["version"])
+
+    def set_labels(self, name: str, version: int, labels: List[str]) -> List[Dict[str, Any]]:
+        """Replace ``version``'s labels; each moves off any other version. Returns the
+        versions whose labels changed."""
+        current = self.get(name, version=version)
+        return self._t.request(
+            "PUT", f"/v1/skills/{seg(current['skill_id'])}/versions/{int(version)}/labels",
+            json_body={"labels": list(labels)},
+        )
+
+
+def skills_available(*skills: Mapping[str, Any]) -> Dict[str, Any]:
+    """Call metadata naming the skills that shaped a call, Langfuse's ``skills_available``
+    shape: ``metadata={**skills_available(skill), ...}``. Each item is a dict with ``name``
+    (``langfuse_name`` is used when present, so a ``get`` result can be passed as is) and
+    an optional ``version``. The gateway puts it on the call's Langfuse span."""
+    items = []
+    for s in skills:
+        name = s.get("langfuse_name") or s.get("name")
+        if name:
+            items.append({"name": name, **({"version": int(s["version"])} if s.get("version") else {})})
+    return {"skills_available": items}
