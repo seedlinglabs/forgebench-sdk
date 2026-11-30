@@ -116,10 +116,27 @@ class _Unset:
 _UNSET: Any = _Unset()
 
 
+def prompt_ref(
+    id: str,
+    *,
+    variables: Optional[Mapping[str, Any]] = None,
+    label: Optional[str] = None,
+    version: Optional[int] = None,
+) -> Dict[str, Any]:
+    """A registry prompt for ``chat.completions.create(prompt=...)``: the server renders the variant for the
+    model that answers (and re-renders on fallback). ``messages`` may be omitted, or sent to follow the prompt."""
+    ref: Dict[str, Any] = {"id": id, "variables": dict(variables or {})}
+    if label is not None:
+        ref["label"] = label
+    if version is not None:
+        ref["version"] = version
+    return ref
+
+
 def _chat_payload(
     *,
     model: str,
-    messages: List[MessageLike],
+    messages: Optional[List[MessageLike]],
     stream: bool,
     temperature: Optional[float],
     max_tokens: Optional[int],
@@ -133,9 +150,10 @@ def _chat_payload(
 ) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "model": model,
-        "messages": _normalize_messages(messages),
         "stream": stream,
     }
+    if messages is not None:
+        payload["messages"] = _normalize_messages(messages)
     if temperature is not None:
         payload["temperature"] = temperature
     if max_tokens is not None:
@@ -242,9 +260,10 @@ class Completions:
     def create(
         self,
         *,
-        messages: List[MessageLike],
+        messages: Optional[List[MessageLike]] = None,
         model: Optional[str] = None,
         stream: bool = False,
+        prompt: Optional[Mapping[str, Any]] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         trace_id: Optional[str] = None,
@@ -298,6 +317,8 @@ class Completions:
         OpenAI client's), e.g. the ``X-Forgebench-Skills`` header a
         :class:`forgebench.SkillsHook` adds.
         """
+        if messages is None and not prompt:
+            raise ValueError("chat.completions.create needs messages or a prompt")
         trace_id, user, session_id, parent_observation = _in_current_trace(
             self._tracer, trace_id, user, session_id
         )
@@ -308,7 +329,7 @@ class Completions:
             temperature=temperature,
             max_tokens=max_tokens,
             trace_id=trace_id,
-            extra=extra_body,
+            extra=({**(extra_body or {}), "prompt": dict(prompt)} if prompt else extra_body),
             metadata=metadata,
             session_id=session_id,
             user=user,

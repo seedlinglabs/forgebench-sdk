@@ -52,8 +52,9 @@ export { parseSSE } from "./http.js";
 export type { Transport, TransportOptions, RequestOptions } from "./http.js";
 
 // Resource classes (for typing / advanced composition).
-export { ChatResource, PARENT_CALL_HEADER, PARENT_OBSERVATION_HEADER, TRACE_ID_HEADER } from "./resources/chat.js";
+export { ChatResource, promptRef, PARENT_CALL_HEADER, PARENT_OBSERVATION_HEADER, TRACE_ID_HEADER } from "./resources/chat.js";
 export type { ChatCallOptions, ChatStream } from "./resources/chat.js";
+export type { PromptRef } from "./types.js";
 export type { ToolExecutor } from "./resources/agent-tools.js";
 export { AgentsResource, messageParts, messageText, artifactText } from "./resources/agents.js";
 export type { CallOptions, TaskHandler, ReplyBuilder } from "./resources/agents.js";

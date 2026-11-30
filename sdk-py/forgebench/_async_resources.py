@@ -88,9 +88,10 @@ class AsyncCompletions:
     async def create(
         self,
         *,
-        messages: List[MessageLike],
+        messages: Optional[List[MessageLike]] = None,
         model: Optional[str] = None,
         stream: bool = False,
+        prompt: Optional[Mapping[str, Any]] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         trace_id: Optional[str] = None,
@@ -105,6 +106,8 @@ class AsyncCompletions:
     ) -> Union[ChatCompletion, AsyncChatStream]:
         """See :meth:`forgebench._resources.Completions.create` — identical
         semantics; ``stream=True`` returns an :class:`AsyncChatStream`."""
+        if messages is None and not prompt:
+            raise ValueError("chat.completions.create needs messages or a prompt")
         trace_id, user, session_id, parent_observation = _in_current_trace(
             self._tracer, trace_id, user, session_id
         )
@@ -115,7 +118,7 @@ class AsyncCompletions:
             temperature=temperature,
             max_tokens=max_tokens,
             trace_id=trace_id,
-            extra=extra_body,
+            extra=({**(extra_body or {}), "prompt": dict(prompt)} if prompt else extra_body),
             metadata=metadata,
             session_id=session_id,
             user=user,

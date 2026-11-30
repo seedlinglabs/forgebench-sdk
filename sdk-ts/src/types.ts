@@ -83,10 +83,21 @@ export interface ChatMessage {
  * server chokepoint (`extra=ignore`). The SDK never sends them; provider
  * credentials are injected per-tenant from the server-side vault.
  */
+/** A prompt-registry reference: the server renders the variant for the model that answers. */
+export interface PromptRef {
+  id: string;
+  label?: string;
+  version?: number;
+  variables?: Record<string, unknown>;
+}
+
 export interface ChatCompletionRequest {
   /** Defaults to "mock-gpt" server-side when omitted. */
   model?: string;
-  messages: ChatMessage[];
+  /** Optional when `prompt` is sent; with both, these follow the rendered prompt. */
+  messages?: ChatMessage[];
+  /** Registry prompt (see {@link promptRef}). Re-rendered for every model a fallback tries. */
+  prompt?: PromptRef;
   stream?: boolean;
   temperature?: number | null;
   max_tokens?: number | null;

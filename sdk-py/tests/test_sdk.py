@@ -464,3 +464,102 @@ def test_agent_tools_list():
     assert tools[0].tool == "search_tickets"
 
 
+
+
+@respx.mock
+def test_chat_prompt_helper_sends_prompt_field_and_no_messages():
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    from forgebench import prompt_ref
+
+    with Forgebench(api_key=KEY, base_url=BASE) as client:
+        client.chat.completions.create(
+            model="gpt-4o", prompt=prompt_ref("claims-summary", label="production", variables={"claim": "C-1"})
+        )
+    body = json.loads(route.calls.last.request.content)
+    assert body["prompt"] == {"id": "claims-summary", "variables": {"claim": "C-1"}, "label": "production"}
+    assert "messages" not in body
+
+
+def test_chat_create_needs_messages_or_prompt():
+    with Forgebench(api_key=KEY, base_url=BASE) as client:
+        with pytest.raises(ValueError):
+            client.chat.completions.create(model="gpt-4o")
+
+
+@respx.mock
+def test_chat_empty_messages_with_prompt_is_sent_as_given():
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    from forgebench import prompt_ref
+
+    with Forgebench(api_key=KEY, base_url=BASE) as client:
+        client.chat.completions.create(model="gpt-4o", prompt=prompt_ref("claims-summary"), messages=[])
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"] == []
+
+
+@respx.mock
+def test_chat_empty_messages_without_prompt_is_sent_as_given():
+    # Only an omitted messages field is refused; an explicit [] goes to the server.
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    with Forgebench(api_key=KEY, base_url=BASE) as client:
+        client.chat.completions.create(model="gpt-4o", messages=[])
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"] == []
+    assert "prompt" not in body
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_chat_prompt_helper_sends_prompt_field_and_no_messages():
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    from forgebench import prompt_ref
+
+    async with AsyncForgebench(api_key=KEY, base_url=BASE) as client:
+        await client.chat.completions.create(
+            model="gpt-4o", prompt=prompt_ref("claims-summary", label="production", variables={"claim": "C-1"})
+        )
+    body = json.loads(route.calls.last.request.content)
+    assert body["prompt"] == {"id": "claims-summary", "variables": {"claim": "C-1"}, "label": "production"}
+    assert "messages" not in body
+
+
+@pytest.mark.asyncio
+async def test_async_chat_create_needs_messages_or_prompt():
+    async with AsyncForgebench(api_key=KEY, base_url=BASE) as client:
+        with pytest.raises(ValueError):
+            await client.chat.completions.create(model="gpt-4o")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_chat_empty_messages_with_prompt_is_sent_as_given():
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    from forgebench import prompt_ref
+
+    async with AsyncForgebench(api_key=KEY, base_url=BASE) as client:
+        await client.chat.completions.create(model="gpt-4o", prompt=prompt_ref("claims-summary"), messages=[])
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"] == []
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_async_chat_empty_messages_without_prompt_is_sent_as_given():
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=_chat_response_body())
+    )
+    async with AsyncForgebench(api_key=KEY, base_url=BASE) as client:
+        await client.chat.completions.create(model="gpt-4o", messages=[])
+    body = json.loads(route.calls.last.request.content)
+    assert body["messages"] == []
+    assert "prompt" not in body

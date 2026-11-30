@@ -24,20 +24,24 @@ public final class ChatCompletionRequest {
 
     private final String model;
     private final List<Object> messages;
+    private final boolean messagesSet;
     private final Double temperature;
     private final Integer maxTokens;
     private final String traceId;
     private final String parentCallId;
     private final Map<String, Object> extraBody;
+    private final Map<String, Object> prompt;
 
     private ChatCompletionRequest(Builder b) {
         this.model = b.model;
         this.messages = Collections.unmodifiableList(new ArrayList<>(b.messages));
+        this.messagesSet = b.messagesSet;
         this.temperature = b.temperature;
         this.maxTokens = b.maxTokens;
         this.traceId = b.traceId;
         this.parentCallId = b.parentCallId;
         this.extraBody = b.extraBody == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(b.extraBody));
+        this.prompt = b.prompt == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(b.prompt));
     }
 
     public static Builder builder() {
@@ -49,11 +53,13 @@ public final class ChatCompletionRequest {
         Builder b = new Builder();
         b.model = model;
         b.messages.addAll(messages);
+        b.messagesSet = messagesSet;
         b.temperature = temperature;
         b.maxTokens = maxTokens;
         b.traceId = traceId;
         b.parentCallId = parentCallId;
         b.extraBody = extraBody == null ? null : new LinkedHashMap<>(extraBody);
+        b.prompt = prompt == null ? null : new LinkedHashMap<>(prompt);
         return b;
     }
 
@@ -64,12 +70,13 @@ public final class ChatCompletionRequest {
     public String getTraceId() { return traceId; }
     public String getParentCallId() { return parentCallId; }
     public Map<String, Object> getExtraBody() { return extraBody; }
+    public Map<String, Object> getPrompt() { return prompt; }
 
     /** The JSON body of {@code POST /v1/chat/completions}. */
     Map<String, Object> toPayload(boolean stream) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("model", model);
-        payload.put("messages", normalizeMessages(messages));
+        if (messagesSet) payload.put("messages", normalizeMessages(messages));
         payload.put("stream", stream);
         if (temperature != null) payload.put("temperature", temperature);
         if (maxTokens != null) payload.put("max_tokens", maxTokens);
@@ -77,6 +84,7 @@ public final class ChatCompletionRequest {
         // row and the trace, so tool calls threaded with the same id nest under
         // this model call in the trace view.
         if (traceId != null) payload.put("trace_id", traceId);
+        if (prompt != null) payload.put("prompt", prompt);
         if (extraBody != null) {
             // The chokepoint uses extra='ignore' and strips api_key/api_base, so
             // passthrough never leaks to the provider. Named fields win.
@@ -116,11 +124,13 @@ public final class ChatCompletionRequest {
     public static final class Builder {
         private String model = "mock-gpt";
         private final List<Object> messages = new ArrayList<>();
+        private boolean messagesSet;
         private Double temperature;
         private Integer maxTokens;
         private String traceId;
         private String parentCallId;
         private Map<String, Object> extraBody;
+        private Map<String, Object> prompt;
 
         private Builder() {}
 
@@ -132,18 +142,21 @@ public final class ChatCompletionRequest {
 
         /** Replaces the messages. Each is a {@link ChatMessage} or a wire-shaped Map. */
         public Builder messages(List<?> messages) {
+            this.messagesSet = true;
             this.messages.clear();
             this.messages.addAll(messages);
             return this;
         }
 
         public Builder addMessage(ChatMessage message) {
+            this.messagesSet = true;
             this.messages.add(Objects.requireNonNull(message, "message"));
             return this;
         }
 
         /** Adds a wire-shaped message ({@code role}, {@code content}, tool fields). */
         public Builder addMessage(Map<String, ?> message) {
+            this.messagesSet = true;
             this.messages.add(Objects.requireNonNull(message, "message"));
             return this;
         }
@@ -197,8 +210,23 @@ public final class ChatCompletionRequest {
             return this;
         }
 
+        /**
+         * A registry prompt: the server renders the variant for the model that answers (and re-renders on
+         * fallback). {@code label} or {@code version} may both be omitted (production label); messages become optional. Kept apart
+         * from {@link #extraBody(Map)}, so calling either one later never drops the other.
+         */
+        public Builder prompt(String id, String label, Integer version, Map<String, ?> variables) {
+            Map<String, Object> ref = new LinkedHashMap<>();
+            ref.put("id", Objects.requireNonNull(id, "id"));
+            if (label != null) ref.put("label", label);
+            if (version != null) ref.put("version", version);
+            ref.put("variables", variables == null ? new LinkedHashMap<String, Object>() : new LinkedHashMap<>(variables));
+            this.prompt = ref;
+            return this;
+        }
+
         public ChatCompletionRequest build() {
-            if (messages.isEmpty()) throw new IllegalArgumentException("a chat completion needs at least one message");
+            if (messages.isEmpty() && prompt == null) throw new IllegalArgumentException("a chat completion needs at least one message");
             return new ChatCompletionRequest(this);
         }
     }

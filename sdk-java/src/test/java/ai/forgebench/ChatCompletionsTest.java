@@ -114,6 +114,43 @@ class ChatCompletionsTest {
     }
 
     @Test
+    void promptIsSentWithoutMessagesAndSurvivesExtraBody() throws Exception {
+        server.on(PATH, MockServer.json(200, chatBody("")));
+        ChatCompletionRequest req = ChatCompletionRequest.builder()
+                .model("gpt-4o")
+                .prompt("claims-summary", "production", null, Map.of("claim", "C-1"))
+                .extraBody(Map.of("metadata", Map.of("k", "v")))
+                .build();
+        client().chat().completions().create(req);
+        JsonNode body = lastBody();
+        assertEquals("claims-summary", body.at("/prompt/id").asText());
+        assertEquals("production", body.at("/prompt/label").asText());
+        assertEquals("C-1", body.at("/prompt/variables/claim").asText());
+        assertFalse(body.has("messages"));
+        assertEquals("v", body.at("/metadata/k").asText());
+    }
+
+    @Test
+    void emptyMessagesWithPromptAreSentAsGiven() throws Exception {
+        server.on(PATH, MockServer.json(200, chatBody("")));
+        ChatCompletionRequest req = ChatCompletionRequest.builder()
+                .model("gpt-4o")
+                .prompt("claims-summary", null, null, Map.of())
+                .messages(List.of())
+                .build();
+        client().chat().completions().create(req);
+        JsonNode body = lastBody();
+        assertTrue(body.get("messages").isArray());
+        assertEquals(0, body.get("messages").size());
+    }
+
+    @Test
+    void emptyMessagesWithoutPromptAreRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> ChatCompletionRequest.builder().model("gpt-4o").messages(List.of()).build());
+    }
+
+    @Test
     void budgetGateMapsTo402Exception() {
         server.on(PATH, MockServer.json(402, "{\"detail\":\"monthly budget exceeded\",\"code\":\"budget_exceeded\"}"));
         BudgetExceededException e = assertThrows(BudgetExceededException.class,
