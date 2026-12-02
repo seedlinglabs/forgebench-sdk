@@ -249,7 +249,10 @@ export class AgentsResource {
       message: { role: "user", parts: messageParts(opts) },
     };
     if (opts.contextId) body.context_id = opts.contextId;
-    const parent = opts.parentCallId === undefined ? servingCall.getStore() : opts.parentCallId;
+    // The implicit parent is the task this handler is serving. Only trust it where the runtime isolates async
+    // context: the plain-variable fallback can hand one concurrent handler another's parent, so there the caller
+    // must pass `parentCallId` explicitly.
+    const parent = opts.parentCallId !== undefined ? opts.parentCallId : servingCall.isolated ? servingCall.getStore() : undefined;
     return this.transport.request<Task>(`${BASE}/${encodeURIComponent(callee)}/tasks`, {
       method: "POST",
       body,
