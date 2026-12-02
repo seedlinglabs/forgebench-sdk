@@ -36,16 +36,31 @@ export type {
 } from "./tracing/index.js";
 export { VERSION } from "./version.js";
 
+// Governed skills for agents running on your own servers.
+export {
+  SkillsHook,
+  verifyWebhook,
+  SkillsUnavailableError,
+  WebhookVerificationError,
+  SKILLS_HEADER,
+  SIGNATURE_HEADER,
+} from "./skills.js";
+export type { Skill, SkillManifest, SkillsHookOptions, HookMessage } from "./skills.js";
+
 // Streaming/transport helpers (advanced use).
 export { parseSSE } from "./http.js";
 export type { Transport, TransportOptions, RequestOptions } from "./http.js";
 
 // Resource classes (for typing / advanced composition).
-export { ChatResource, PARENT_CALL_HEADER, PARENT_OBSERVATION_HEADER, TRACE_ID_HEADER } from "./resources/chat.js";
+export { ChatResource, promptRef, PARENT_CALL_HEADER, PARENT_OBSERVATION_HEADER, TRACE_ID_HEADER } from "./resources/chat.js";
 export type { ChatCallOptions, ChatStream } from "./resources/chat.js";
+export type { PromptRef } from "./types.js";
 export type { ToolExecutor } from "./resources/agent-tools.js";
 export { AgentsResource, messageParts, messageText, artifactText } from "./resources/agents.js";
 export type { CallOptions, TaskHandler, ReplyBuilder } from "./resources/agents.js";
+export { EnvironmentsResource } from "./resources/environments.js";
+export { SkillRegistryResource, skillsAvailable, splitSkillMd } from "./resources/skillRegistry.js";
+export type { SkillVersionResolved, SkillVersionLabels, GetSkillOptions, CreateSkillVersionOptions } from "./resources/skillRegistry.js";
 export { WorkflowsResource, Workflow, WorkflowRun, WorkflowStep } from "./resources/workflows.js";
 export type { StepCallOptions } from "./resources/workflows.js";
 export { RunsResource } from "./resources/runs.js";
@@ -81,6 +96,7 @@ export {
   NotFoundError,
   ConflictError,
   BudgetExceededError,
+  TokenCapExceededError,
   UnprocessableEntityError,
   RateLimitError,
   InternalServerError,

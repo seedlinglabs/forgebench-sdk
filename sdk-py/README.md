@@ -14,6 +14,22 @@ The chat surface is OpenAI-shaped, so existing tooling maps cleanly — but the
 default model is `mock-gpt`, which needs **no external API key**, so the whole
 thing runs offline against a local stack.
 
+Choose an available production model per call or once on the client:
+
+```python
+client = Forgebench(default_model="vertex-gemini-2.5-pro")  # when enabled for your key
+client.chat.completions.create(messages=[{"role": "user", "content": "Hello"}])
+```
+
+This sends one completion request using the configured model, without a mock
+probe or model discovery. `AsyncForgebench` supports the same option. A per-call
+`model` overrides it, including an explicit `mock-gpt`. Without configuration,
+the legacy `mock-gpt` default remains; a workspace excluding mock rejects that
+request with `403` before provider dispatch. The SDK does not infer a preferred
+provider or change spend by automatically picking another model. Existing
+agent-bound keys still use their approved model on the server. `auto/*` remains
+opt-in and must be permitted by the key's model allowlist.
+
 ## Install
 
 Not published to PyPI — install from the public SDK repo (always the latest
@@ -186,7 +202,7 @@ created = client.workflows.register(
     steps=[{"name": "grading", "model": "mock-gpt"}, {"name": "retry", "model": "mock-gpt"}],
     edges=[{"from": "grading", "to": "retry", "kind": "sequence"}],
 )
-keys = {c["step"]: c["credential"]["api_key"] for c in created["credentials"]}  # shown once
+keys = {c["step"]: c["credential"]["api_key"] for c in created["credentials"] if c["credential"]}  # shown once; a step that attaches an existing agent ({"agent_id": ...}) has none
 
 wf = client.workflow("question-paper", keys=keys)
 with wf.run() as run:
@@ -226,7 +242,22 @@ msgs += client.agent_tools.dispatch(
 ### Agent → agent (A2A tasks)
 
 An agent bound to another by an operator can open a task on it through the
-door — the callee runs wherever it runs, and its own calls hang under the task:
+door — the callee runs wherever it runs, and its own calls hang under the task.
+
+Configure the binding with your operator console session: open the caller's
+**Calls** tab, select the callee, and grant it. The caller's owner can grant;
+the callee's owner approves an incoming binding. Either owner can revoke it.
+An admin can manage either side. The console shows actions permitted by your
+current scope and ownership. Retired agents remain visible but cannot be
+selected for a new binding; registered agents can be configured before first use.
+
+For API setup, use a separate operator credential with `agents:write` and the
+required ownership. Keep it out of the runtime. The agent credential needs an
+approved binding to delegate; it does not need `agents:write`. A missing-scope
+error during setup is not a reason to widen the runtime credential.
+
+With the approved binding, use the runtime client:
+
 
 ```python
 task = client.agents.call("qp-research", text="10 MCQs on photosynthesis",
@@ -301,6 +332,25 @@ except BudgetExceededError as e:
     print("Budget gate fired before any provider call:", e.message, e.status_code)  # 402
 ```
 
+#### Token caps
+
+Tenants, models, agents and API keys can also carry **token caps** (monthly and
+daily). Set them in the console, or pass `monthly_token_limit` /
+`daily_token_limit` to `agents.register` and `monthly_token_limit` on workflow
+steps. A call that would exceed one is rejected with the same 402 before the
+provider is touched, as `TokenCapExceededError` — a subclass of
+`BudgetExceededError`, so the handler above still catches it:
+
+```python
+from forgebench import TokenCapExceededError
+
+try:
+    client.chat.completions.create(model="mock-gpt", messages=[{"role": "user", "content": "again"}])
+except TokenCapExceededError as e:
+    # e.level: tenant | model | agent | key; e.period: monthly | daily
+    print(e.level, e.period, f"{e.used_tokens}/{e.limit_tokens} tokens")
+```
+
 ### Metering & budget state
 
 ```python
@@ -309,6 +359,48 @@ print(f"spent ${s.spent_usd} / limit ${s.monthly_limit_usd} "
       f"(remaining ${s.remaining_usd})")
 print(s.by_model)
 ```
+
+### Governed skills on your own servers
+
+An agent hosted by Forgebench gets its skills composed for it. An agent that runs
+in your own process gets them through `SkillsHook`, using the **agent's own key**:
+
+```python
+from openai import OpenAI
+from forgebench import Forgebench, SkillsHook
+
+hook = SkillsHook(api_key="sk_agent_...")                  # reads only this agent's skills
+client = hook.wrap(Forgebench(api_key="sk_agent_..."))     # or OpenAI(base_url=".../v1", ...)
+client.chat.completions.create(model="...", messages=[{"role": "user", "content": "..."}])
+```
+
+Each wrapped call adds the agent's optional skills before your system prompt and
+the workspace's mandatory skills after it under `# MANDATORY POLICY`, and sends
+`X-Forgebench-Skills` so the call is attributed to those exact versions. The
+manifest is cached and re-checked with an `ETag` every `refresh_seconds` (60 by
+default). If Forgebench is unreachable the cached copy keeps working; with nothing
+cached the hook raises `SkillsUnavailableError` rather than call the model without
+its policy. Without `wrap`, use `hook.apply(messages)` and `hook.headers()`.
+
+To pick up a change at once, register a webhook (`POST /v1/skills/webhooks`, admin)
+and pass each delivery to the hook:
+
+```python
+@app.post("/forgebench-skills")
+async def skills_changed(request: Request):
+    hook.handle_webhook(await request.body(), request.headers.get("X-Forgebench-Signature"), WEBHOOK_SECRET)
+    return {"ok": True}       # a bad signature raises WebhookVerificationError: return 401
+```
+
+`hook.write_files("./skills")` writes each skill as `<name>/SKILL.md` for runtimes
+that load skills from disk. For asyncio code, `AsyncSkillsHook` has the same
+methods (`await hook.apply(...)`; `wrap` works with `AsyncForgebench` and
+`AsyncOpenAI`).
+
+The gateway does not rely on the hook. With the agent's
+`config["skill_hooks"]["enforcement"]` set to `inject`, a call missing a mandatory
+skill gets it added; with `block`, it is refused with 403
+`mandatory_skills_missing`.
 
 ### Voice (1.3.0)
 
@@ -345,6 +437,29 @@ client.voice.assets.update(asset_id, expires_at=None)   # explicit None clears a
   `AUDIO_TRACE_ID_HEADER` (`X-Forgebench-Trace-Id`) is the `/v1/audio/*` one.
 - **`voice_trace_content`** (policy, default off) gates whether gateway
   transcripts/TTS text AND your telemetry content are recorded on traces.
+
+## Environments
+
+Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
+admin on a Pro or Enterprise plan (402 `plan_required`).
+
+```python
+fb.environments.create(name="Dev")
+fb.environments.create(name="Production", is_production=True)
+fb.environments.list()  # {"environments": [...], "entitlement": {"allowed": True, ...}}
+
+fb.agents.add_to_environment(agent_id, environment="dev")      # no environment yet: placed, same key
+r = fb.agents.add_to_environment(agent_id, environment="prod") # a new instance; r["credential"]["api_key"] is shown once
+fb.agents.environments(agent_id)                               # the agent in every environment, with drift
+fb.agents.promote(agent_id, to="prod", dry_run=True)           # per-field outcomes; keys and budgets never carry
+fb.agents.list(environment="prod")
+
+fb.workflows.register(name="QP", owner_identity_id=me, steps=[...], environment="dev")
+fb.workflows.place_environment("qp", environment="dev")
+fb.workflows.promote("qp", from_environment="dev", to="prod", dry_run=True)
+```
+
+`AsyncForgebench` has the same methods.
 
 ## Async
 

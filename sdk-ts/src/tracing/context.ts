@@ -9,6 +9,13 @@
  */
 
 interface ContextStore<T> {
+  /**
+   * True when the store follows async execution (AsyncLocalStorage). False for
+   * the plain-variable fallback, whose value can leak between concurrent
+   * handlers: use it only where a wrong answer is harmless, never to pick an
+   * identity such as a parent call id.
+   */
+  readonly isolated: boolean;
   getStore(): T | undefined;
   run<R>(store: T, fn: () => R): R;
 }
@@ -28,6 +35,7 @@ function loadAsyncLocalStorage(): AsyncLocalStorageClass | undefined {
 }
 
 class VariableStore<T> implements ContextStore<T> {
+  readonly isolated = false;
   private current: T | undefined;
 
   getStore(): T | undefined {
@@ -56,5 +64,8 @@ class VariableStore<T> implements ContextStore<T> {
 
 export function createContextStore<T>(): ContextStore<T> {
   const AsyncLocalStorage = loadAsyncLocalStorage();
-  return AsyncLocalStorage ? new AsyncLocalStorage<T>() : new VariableStore<T>();
+  if (!AsyncLocalStorage) return new VariableStore<T>();
+  const store = new AsyncLocalStorage<T>() as ContextStore<T> & { isolated?: boolean };
+  store.isolated = true;
+  return store;
 }

@@ -6,10 +6,15 @@
 
 import type { Transport } from "../http.js";
 import { parseSSE } from "../http.js";
-import { ForgebenchConnectionError } from "../errors.js";
+import { ConflictError, ForgebenchConnectionError, NotFoundError, UnprocessableEntityError } from "../errors.js";
 import { PARENT_CALL_HEADER } from "./chat.js";
+import { createContextStore } from "../tracing/context.js";
 import { SESSION_HEADER } from "./audio.js";
 import type {
+  AddToEnvironmentRequest,
+  AddToEnvironmentResult,
+  AgentFamily,
+  PromoteAgentResult,
   AgentInfo,
   AgentRunAnswer,
   AgentRunEvent,
@@ -23,6 +28,10 @@ import type {
   TaskPart,
   TaskReply,
 } from "../types.js";
+
+// The task a serve() handler is working on: calls it makes to other agents
+// default to that task as their parent, so loop and depth checks see the chain.
+const servingCall = createContextStore<string>();
 
 const BASE = "/v1/agents";
 
@@ -117,9 +126,37 @@ export class AgentsResource {
     return this.transport.request<RegisteredAgent>(`${BASE}/register`, { method: "POST", body });
   }
 
-  /** List the calling tenant's agents. */
-  async list(): Promise<AgentInfo[]> {
-    return this.transport.request<AgentInfo[]>(BASE, { method: "GET" });
+  /** List the calling tenant's agents; `environment` (a slug) limits it to that environment's instances. */
+  async list(opts: { environment?: string } = {}): Promise<AgentInfo[]> {
+    return this.transport.request<AgentInfo[]>(BASE, { method: "GET", query: { environment: opts.environment } });
+  }
+
+  /** One agent in every environment: its instance in each (or null) and the settings that differ from the previous stage. */
+  async environments(agentId: string): Promise<AgentFamily> {
+    return this.transport.request<AgentFamily>(`${BASE}/${encodeURIComponent(agentId)}/environments`, { method: "GET" });
+  }
+
+  /**
+   * Place an environment-less agent in `environment` (same agent, same key; `mode: "placed"`), or add an instance of
+   * it to another (new agent and key with its own budget; `mode: "added"`, raw key in `credential` ONCE). Pro or Enterprise.
+   */
+  async addToEnvironment(agentId: string, body: AddToEnvironmentRequest): Promise<AddToEnvironmentResult> {
+    const { issue_credential, ...rest } = body;
+    return this.transport.request<AddToEnvironmentResult>(`${BASE}/${encodeURIComponent(agentId)}/environments`, {
+      method: "POST",
+      body: issue_credential === false ? { ...rest, issue_credential: false } : rest,
+    });
+  }
+
+  /**
+   * Promote this instance's settings to its sibling in `to`: per-field outcomes (`applied`, `approval_requested`,
+   * `unchanged`, `refused`; `would_*` when `dry_run`). Keys and budgets are never carried.
+   */
+  async promote(agentId: string, body: { to: string; dry_run?: boolean }): Promise<PromoteAgentResult> {
+    return this.transport.request<PromoteAgentResult>(`${BASE}/${encodeURIComponent(agentId)}/promote`, {
+      method: "POST",
+      body: { to: body.to, dry_run: body.dry_run ?? false },
+    });
   }
 
   /** Retrieve a single agent by id. */
@@ -212,11 +249,15 @@ export class AgentsResource {
       message: { role: "user", parts: messageParts(opts) },
     };
     if (opts.contextId) body.context_id = opts.contextId;
+    // The implicit parent is the task this handler is serving. Only trust it where the runtime isolates async
+    // context: the plain-variable fallback can hand one concurrent handler another's parent, so there the caller
+    // must pass `parentCallId` explicitly.
+    const parent = opts.parentCallId !== undefined ? opts.parentCallId : servingCall.isolated ? servingCall.getStore() : undefined;
     return this.transport.request<Task>(`${BASE}/${encodeURIComponent(callee)}/tasks`, {
       method: "POST",
       body,
       query: { wait: opts.wait ?? 30 },
-      headers: opts.parentCallId ? { [PARENT_CALL_HEADER]: opts.parentCallId } : undefined,
+      headers: parent ? { [PARENT_CALL_HEADER]: parent } : undefined,
       signal: opts.signal,
       timeoutMs: opts.timeoutMs,
     });
@@ -263,11 +304,18 @@ export class AgentsResource {
    * Run this agent as a callee: claim tasks, hand each to `handler`, post
    * its reply. Resolves with the number handled when `signal` aborts or
    * `maxTasks` is reached. Inside the handler, make your governed calls
-   * with `parentCallId: task.call_id` so they hang under the task.
+   * with `parentCallId: task.call_id` so they hang under the task; calls to
+   * other agents (`call`) do that by default.
+   *
+   * While a handler runs, a heartbeat (`state: working`) is posted when the
+   * task is claimed and then every `heartbeat` seconds (default 300), so the
+   * door knows this worker keeps its tasks alive and doesn't take a long task
+   * for a crashed callee. `0` turns it off. A reply refused because the task
+   * already ended (canceled, or failed meanwhile) is logged and skipped.
    */
   async serve(
     handler: TaskHandler,
-    opts: { wait?: number; maxTasks?: number; signal?: AbortSignal } = {},
+    opts: { wait?: number; maxTasks?: number; signal?: AbortSignal; heartbeat?: number } = {},
   ): Promise<number> {
     let handled = 0;
     while (opts.maxTasks === undefined || handled < opts.maxTasks) {
@@ -280,15 +328,38 @@ export class AgentsResource {
         throw err;
       }
       if (!task) continue;
+      const stopBeat = this.heartbeat(task.id, opts.heartbeat ?? 300);
       let reply: TaskReply;
       try {
-        reply = coerceReply(await handler(task, replyBuilder));
+        reply = coerceReply(
+          await (task.call_id ? servingCall.run(task.call_id, () => handler(task, replyBuilder)) : handler(task, replyBuilder)),
+        );
       } catch (err) {
         reply = replyBuilder.fail(err instanceof Error ? `${err.name}: ${err.message}` : String(err));
+      } finally {
+        stopBeat();
       }
-      await this.reply(task.id, reply);
+      try {
+        await this.reply(task.id, reply);
+      } catch (err) {
+        if (!(err instanceof ConflictError || err instanceof NotFoundError)) throw err;
+        console.warn(`forgebench: task ${task.id} ended before its reply was recorded: ${err.message}`);
+      }
       handled += 1;
     }
     return handled;
+  }
+
+  /** Post `state: working` for one task at once, then on a timer, until the task is gone or ended. */
+  private heartbeat(taskId: string, seconds: number): () => void {
+    if (!(seconds > 0)) return () => {};
+    const path = `${BASE}/me/tasks/${encodeURIComponent(taskId)}/result`;
+    const beat = () =>
+      this.transport.request(path, { method: "POST", body: { state: "working" } }).catch((err) => {
+        if (err instanceof ConflictError || err instanceof NotFoundError || err instanceof UnprocessableEntityError) clearInterval(timer);
+      });
+    const timer = setInterval(beat, seconds * 1000);
+    void beat();
+    return () => clearInterval(timer);
   }
 }

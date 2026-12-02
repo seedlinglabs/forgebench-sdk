@@ -22,9 +22,11 @@ the model gateway, then meters and audits — all in one tenant transaction.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import logging
+import threading
 import time
 from contextlib import AbstractContextManager
 from typing import Literal, overload, Any, Callable, Dict, Iterator, List, Mapping, Optional, Tuple, Union
@@ -40,6 +42,7 @@ from ._trace import (
     TRACE_ID_HEADER,
     validate_trace_id,
 )
+from ._exceptions import ConflictError, NotFoundError, ValidationError
 from ._transport import SyncTransport, seg
 from .tracing._tracer import Tracer, current_observation
 from .types import (
@@ -91,6 +94,17 @@ def _normalize_messages(messages: List[MessageLike]) -> List[Dict[str, Any]]:
 
 logger = logging.getLogger("forgebench")
 
+# The task a serve() handler is working on: calls it makes to other agents
+# default to that task as their parent, so loop and depth checks see the chain.
+_SERVING_CALL: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("forgebench_serving_call", default=None)
+
+
+def _task_parent(parent_call_id: Optional[str]) -> Optional[str]:
+    """An explicit parent wins; ``""`` means none; otherwise the served task."""
+    if parent_call_id is not None:
+        return parent_call_id or None
+    return _SERVING_CALL.get()
+
 
 class _Unset:
     """Marks an argument the caller did not pass (``None`` means something: unrestricted)."""
@@ -102,10 +116,27 @@ class _Unset:
 _UNSET: Any = _Unset()
 
 
+def prompt_ref(
+    id: str,
+    *,
+    variables: Optional[Mapping[str, Any]] = None,
+    label: Optional[str] = None,
+    version: Optional[int] = None,
+) -> Dict[str, Any]:
+    """A registry prompt for ``chat.completions.create(prompt=...)``: the server renders the variant for the
+    model that answers (and re-renders on fallback). ``messages`` may be omitted, or sent to follow the prompt."""
+    ref: Dict[str, Any] = {"id": id, "variables": dict(variables or {})}
+    if label is not None:
+        ref["label"] = label
+    if version is not None:
+        ref["version"] = version
+    return ref
+
+
 def _chat_payload(
     *,
     model: str,
-    messages: List[MessageLike],
+    messages: Optional[List[MessageLike]],
     stream: bool,
     temperature: Optional[float],
     max_tokens: Optional[int],
@@ -119,9 +150,10 @@ def _chat_payload(
 ) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "model": model,
-        "messages": _normalize_messages(messages),
         "stream": stream,
     }
+    if messages is not None:
+        payload["messages"] = _normalize_messages(messages)
     if temperature is not None:
         payload["temperature"] = temperature
     if max_tokens is not None:
@@ -220,16 +252,18 @@ class ChatStream(_StreamIds):
 
 
 class Completions:
-    def __init__(self, transport: SyncTransport, tracer: Optional["Tracer"] = None) -> None:
+    def __init__(self, transport: SyncTransport, tracer: Optional["Tracer"] = None, *, default_model: str = "mock-gpt") -> None:
         self._t = transport
         self._tracer = tracer
+        self._default_model = default_model
 
     def create(
         self,
         *,
-        messages: List[MessageLike],
-        model: str = "mock-gpt",
+        messages: Optional[List[MessageLike]] = None,
+        model: Optional[str] = None,
         stream: bool = False,
+        prompt: Optional[Mapping[str, Any]] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         trace_id: Optional[str] = None,
@@ -240,8 +274,12 @@ class Completions:
         user: Optional[str] = None,
         tags: Optional[List[str]] = None,
         dimensions: Optional[Mapping[str, str]] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
     ) -> Union[ChatCompletion, ChatStream]:
         """Create a chat completion through the governed chokepoint.
+
+        Omitted ``model`` uses the client's ``default_model``. An explicit model
+        always wins; no model discovery or probe request is made.
 
         With ``stream=False`` returns a :class:`ChatCompletion`. With
         ``stream=True`` returns a :class:`ChatStream` — an iterator of
@@ -274,18 +312,24 @@ class Completions:
         Inside an observed step (:func:`forgebench.observe`) the call joins
         that step's trace as its child — ``trace_id`` and the trace's user /
         session are filled in for you.
+
+        ``extra_headers`` are sent with this request only (same name as the
+        OpenAI client's), e.g. the ``X-Forgebench-Skills`` header a
+        :class:`forgebench.SkillsHook` adds.
         """
+        if messages is None and not prompt:
+            raise ValueError("chat.completions.create needs messages or a prompt")
         trace_id, user, session_id, parent_observation = _in_current_trace(
             self._tracer, trace_id, user, session_id
         )
         payload = _chat_payload(
-            model=model,
+            model=self._default_model if model is None else model,
             messages=messages,
             stream=stream,
             temperature=temperature,
             max_tokens=max_tokens,
             trace_id=trace_id,
-            extra=extra_body,
+            extra=({**(extra_body or {}), "prompt": dict(prompt)} if prompt else extra_body),
             metadata=metadata,
             session_id=session_id,
             user=user,
@@ -293,6 +337,8 @@ class Completions:
             dimensions=dimensions,
         )
         headers = {PARENT_CALL_HEADER: parent_call_id, PARENT_OBSERVATION_HEADER: parent_observation}
+        if extra_headers:
+            headers.update(extra_headers)
         if stream:
             return ChatStream(self._t, payload, headers)
         data = self._t.request(
@@ -302,16 +348,17 @@ class Completions:
 
 
 class Chat:
-    def __init__(self, transport: SyncTransport, tracer: Optional["Tracer"] = None) -> None:
-        self.completions = Completions(transport, tracer)
+    def __init__(self, transport: SyncTransport, tracer: Optional["Tracer"] = None, *, default_model: str = "mock-gpt") -> None:
+        self.completions = Completions(transport, tracer, default_model=default_model)
 
 
 class Agents:
     def __init__(self, transport: SyncTransport) -> None:
         self._t = transport
 
-    def list(self) -> List[Agent]:
-        data = self._t.request("GET", "/v1/agents")
+    def list(self, *, environment: Optional[str] = None) -> List[Agent]:
+        """Agents, optionally only one environment's instances (``environment`` = its slug)."""
+        data = self._t.request("GET", "/v1/agents", params=_omit_none(environment=environment))
         items = data if isinstance(data, list) else (data or {}).get("data", [])
         return [Agent.from_dict(a) for a in items]
 
@@ -360,8 +407,11 @@ class Agents:
         monthly_budget_usd: Optional[float] = None,
         rpm_limit: Optional[int] = None,
         daily_limit_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        daily_token_limit: Optional[int] = None,
         allowed_models: Any = _UNSET,
         issue_credential: bool = True,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Register an agent and its credential: ``POST /v1/agents/register``.
 
@@ -370,13 +420,46 @@ class Agents:
         registers the agent SEALED (``credential`` is ``None``); its owner then
         reveals a key once in the console. ``allowed_models`` omitted = the
         workspace default, ``None`` = an unrestricted key, a list = that list.
+        ``monthly_token_limit`` caps the agent's tokens per UTC month and
+        ``daily_token_limit`` its credential's per day (both default to no cap); a
+        call over either gets a :class:`TokenCapExceededError`.
         """
         return self._t.request("POST", "/v1/agents/register", json_body=_register_body(
             name=name, owner_identity_id=owner_identity_id, model=model, description=description,
             tags=tags, system_prompt=system_prompt, config=config, monthly_budget_usd=monthly_budget_usd,
             rpm_limit=rpm_limit, daily_limit_usd=daily_limit_usd, allowed_models=allowed_models,
-            issue_credential=issue_credential,
+            monthly_token_limit=monthly_token_limit, daily_token_limit=daily_token_limit,
+            issue_credential=issue_credential, environment=environment,
         ))
+
+    def environments(self, agent_id: str) -> Dict[str, Any]:
+        """One agent in every environment: its instance in each (or ``None``) and the settings that differ from the previous stage."""
+        return self._t.request("GET", f"/v1/agents/{seg(agent_id)}/environments")
+
+    def add_to_environment(
+        self,
+        agent_id: str,
+        *,
+        environment: str,
+        monthly_budget_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        issue_credential: bool = True,
+    ) -> Dict[str, Any]:
+        """Place an environment-less agent in ``environment`` (same agent, same key; ``mode`` ``"placed"``), or add an
+        instance of it to another (a new agent and key with its own budget; ``mode`` ``"added"``). An added instance's
+        raw key is in ``credential`` ONCE unless ``issue_credential=False``; ``not_carried_over`` lists what was left behind.
+        Environments need a Pro or Enterprise plan (402 ``plan_required``)."""
+        body = _omit_none(
+            environment=environment, monthly_budget_usd=monthly_budget_usd, monthly_token_limit=monthly_token_limit
+        )
+        if not issue_credential:
+            body["issue_credential"] = False
+        return self._t.request("POST", f"/v1/agents/{seg(agent_id)}/environments", json_body=body)
+
+    def promote(self, agent_id: str, *, to: str, dry_run: bool = False) -> Dict[str, Any]:
+        """Promote this instance's settings to its sibling in ``to``. Returns per-field outcomes (``applied``,
+        ``approval_requested``, ``unchanged``, ``refused``; ``would_*`` on ``dry_run``). Keys and budgets are never carried."""
+        return self._t.request("POST", f"/v1/agents/{seg(agent_id)}/promote", json_body={"to": to, "dry_run": dry_run})
 
     @overload
     def run(self, agent_id: str, *, message: str, stream: Literal[True],
@@ -500,6 +583,8 @@ class Agents:
 
         ``parent_call_id`` nests this task under the governed call that led
         to it, so the callee's whole subtree rolls up under your workflow.
+        Inside a :meth:`serve` handler it defaults to the task being served;
+        pass ``""`` for none.
         Answer a question by calling again with the task's ``context_id``.
         """
         body: Dict[str, Any] = {
@@ -512,7 +597,7 @@ class Agents:
             f"/v1/agents/{seg(callee)}/tasks",
             json_body=body,
             params={"wait": wait},
-            headers={PARENT_CALL_HEADER: parent_call_id},
+            headers={PARENT_CALL_HEADER: _task_parent(parent_call_id)},
         )
         return Task.from_dict(resp)
 
@@ -545,9 +630,18 @@ class Agents:
         wait: float = 20.0,
         max_tasks: Optional[int] = None,
         stop: Optional[Callable[[], bool]] = None,
+        heartbeat: float = 300.0,
     ) -> int:
         """Run this agent as a callee: claim tasks, hand each to ``handler``,
         post its reply. Blocks; returns how many tasks were handled.
+
+        While a handler runs, a heartbeat (``state: working``) is posted when
+        the task is claimed and then every ``heartbeat`` seconds, so the door
+        knows this worker keeps its tasks alive and doesn't treat a long task
+        as a crashed callee. ``0`` turns it off (the task is then never failed
+        for silence). A reply the door refuses because the task already ended
+        (canceled, or failed while the handler ran) is logged and skipped; the
+        loop keeps serving.
 
         ``handler(task)`` returns a :class:`TaskReply` (``task.done(...)``,
         ``task.ask(...)``, ``task.fail(...)``), or a plain ``str`` / ``dict``
@@ -565,14 +659,54 @@ class Agents:
             task = self.next_task(wait=wait)
             if task is None:
                 continue
+            beat = _Heartbeat(self, task.id, heartbeat)
+            serving = _SERVING_CALL.set(task.call_id)
             try:
                 out = handler(task)
                 reply = _coerce_reply(task, out)
             except Exception as exc:  # noqa: BLE001 - a failing handler fails the task, not the loop
                 reply = task.fail(f"{exc.__class__.__name__}: {exc}")
-            self.reply(task.id, reply)
+            finally:
+                _SERVING_CALL.reset(serving)
+                beat.stop()
+            try:
+                self.reply(task.id, reply)
+            except (ConflictError, NotFoundError) as exc:
+                logger.warning("forgebench: task %s ended before its reply was recorded: %s", task.id, exc)
             handled += 1
         return handled
+
+
+class _Heartbeat:
+    """Posts ``state: working`` for one task on a timer until stopped. A task
+    that is gone or ended, or a server without heartbeats, stops it; other
+    errors are retried on the next beat."""
+
+    def __init__(self, agents: Any, task_id: str, interval: float) -> None:
+        self._stopped = threading.Event()
+        self._thread = None
+        if interval > 0:
+            self._thread = threading.Thread(
+                target=self._run, args=(agents, task_id, interval), name=f"forgebench-heartbeat-{task_id}", daemon=True
+            )
+            self._thread.start()
+
+    def _run(self, agents: Any, task_id: str, interval: float) -> None:
+        # The first beat goes out at once: it tells the door this worker heartbeats.
+        while True:
+            try:
+                agents._t.request("POST", f"/v1/agents/me/tasks/{seg(task_id)}/result", json_body={"state": "working"})
+            except (ConflictError, NotFoundError, ValidationError):
+                return
+            except Exception:  # noqa: BLE001 - a heartbeat never disturbs the handler
+                pass
+            if self._stopped.wait(interval):
+                return
+
+    def stop(self) -> None:
+        self._stopped.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5)
 
 
 def _agent_message_body(
@@ -1159,6 +1293,32 @@ def _check_keys(slug: str, keys: Mapping[str, str]) -> Dict[str, str]:
     return dict(keys)
 
 
+class Environments:
+    """``/v1/environments``: the named stages (dev, staging, prod) agents are placed in. Reads work on any plan;
+    writes need an admin on a Pro or Enterprise plan (402 ``plan_required``). ``list`` returns
+    ``{"environments": [...], "entitlement": {"allowed", "required_plan"}}``."""
+
+    def __init__(self, transport: SyncTransport) -> None:
+        self._t = transport
+
+    def list(self) -> Dict[str, Any]:
+        return self._t.request("GET", "/v1/environments")
+
+    def create(self, *, name: str, slug: Optional[str] = None, is_production: bool = False) -> Dict[str, Any]:
+        return self._t.request("POST", "/v1/environments", json_body=_omit_none(name=name, slug=slug, is_production=is_production))
+
+    def update(self, slug: str, *, name: Optional[str] = None, is_production: Optional[bool] = None) -> Dict[str, Any]:
+        return self._t.request("PATCH", f"/v1/environments/{seg(slug)}", json_body=_omit_none(name=name, is_production=is_production))
+
+    def reorder(self, order: List[str]) -> List[Dict[str, Any]]:
+        """Set the promotion path: every slug, first stage first."""
+        return self._t.request("PUT", "/v1/environments/order", json_body={"order": list(order)})
+
+    def delete(self, slug: str) -> None:
+        """Delete an environment that has no agents (409 otherwise)."""
+        self._t.request("DELETE", f"/v1/environments/{seg(slug)}")
+
+
 class Workflows:
     """``/v1/workflows``: a named group of agents (steps) registered and observed
     together. Methods return the API's JSON. Registering mints one agent and key
@@ -1170,13 +1330,13 @@ class Workflows:
     def list(self) -> List[Dict[str, Any]]:
         return self._t.request("GET", "/v1/workflows")
 
-    def get(self, slug: str, *, days: Optional[int] = None) -> Dict[str, Any]:
+    def get(self, slug: str, *, days: Optional[int] = None, environment: Optional[str] = None) -> Dict[str, Any]:
         """Steps, declared and observed edges. ``days`` (1-365) is the window observed traffic is read over."""
-        return self._t.request("GET", f"/v1/workflows/{seg(slug)}", params=_omit_none(days=days))
+        return self._t.request("GET", f"/v1/workflows/{seg(slug)}", params=_omit_none(days=days, environment=environment))
 
-    def checks(self, slug: str) -> Dict[str, Any]:
+    def checks(self, slug: str, *, environment: Optional[str] = None) -> Dict[str, Any]:
         """Is it wired, threaded (X-Parent-Call) and seeing traffic? Each non-passing check has a ``fix``."""
-        return self._t.request("GET", f"/v1/workflows/{seg(slug)}/checks")
+        return self._t.request("GET", f"/v1/workflows/{seg(slug)}/checks", params=_omit_none(environment=environment))
 
     def register(
         self,
@@ -1188,20 +1348,37 @@ class Workflows:
         slug: Optional[str] = None,
         description: Optional[str] = None,
         issue_credential: bool = True,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Register a workflow atomically: every step's agent and key, the steps and the edges, or nothing.
 
-        ``steps``: ``[{"name": "grading", "model": "...", "allowed_models": [...], "monthly_budget_usd": 5}]``.
+        ``steps``: ``[{"name": "grading", "model": "...", "allowed_models": [...], "monthly_budget_usd": 5,
+        "monthly_token_limit": 2_000_000}]``. A step with ``{"agent_id": "..."}`` (and no ``model``) attaches an
+        EXISTING agent instead (``name`` optional, defaults to the agent's name); its ``credentials`` entry has
+        ``credential`` ``None`` and its key is not touched. Exactly one of ``model`` / ``agent_id`` per step.
         ``edges``: ``[{"from": "grading", "to": "retry", "kind": "sequence" | "task"}]`` (step names).
         ``issue_credential=False`` registers every agent SEALED (no keys in the response).
         """
         body = _workflow_body(
             name=name, slug=slug, description=description, owner_identity_id=owner_identity_id,
-            steps=[dict(s) for s in steps], edges=[dict(e) for e in edges or []],
+            steps=[dict(s) for s in steps], edges=[dict(e) for e in edges or []], environment=environment,
         )
         if not issue_credential:
             body["issue_credential"] = False
         return self._t.request("POST", "/v1/workflows", json_body=body)
+
+    def place_environment(self, slug: str, *, environment: str) -> Dict[str, Any]:
+        """Place every step agent of a workflow that is in no environment into ``environment``, together (409
+        ``placement_breaks_bindings`` if one has a live binding to an agent outside the workflow)."""
+        return self._t.request("POST", f"/v1/workflows/{seg(slug)}/environment", json_body={"environment": environment})
+
+    def promote(
+        self, slug: str, *, from_environment: str, to: str, add_missing: bool = False, dry_run: bool = False
+    ) -> Dict[str, Any]:
+        """Promote a workflow's steps, edges and step settings from ``from_environment`` to ``to``. ``add_missing`` adds
+        an instance of a step agent that has none in ``to`` (its raw key is in ``credentials`` ONCE). ``dry_run`` writes nothing."""
+        body = {"from": from_environment, "to": to, "add_missing": add_missing, "dry_run": dry_run}
+        return self._t.request("POST", f"/v1/workflows/{seg(slug)}/promote", json_body=body)
 
     def suggestions(self) -> List[Dict[str, Any]]:
         """Suggested workflows: groups of existing agents that belong together (from scanned code and observed traffic)."""
@@ -1249,11 +1426,15 @@ class Workflows:
         description: Optional[str] = None,
         allowed_models: Optional[List[str]] = None,
         monthly_budget_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Add a step: a new agent (``name`` + ``model``) or an existing one (``agent_id``)."""
         body = _workflow_body(
             name=name, model=model, agent_id=agent_id, description=description,
             allowed_models=allowed_models, monthly_budget_usd=monthly_budget_usd,
+            monthly_token_limit=monthly_token_limit,
+            environment=environment,
         )
         return self._t.request("POST", f"/v1/workflows/{seg(slug)}/steps", json_body=body)
 
@@ -1371,3 +1552,99 @@ class Workflow:
 
     def run(self) -> WorkflowRun:
         return WorkflowRun(self._t, self.slug, self._keys)
+
+
+def _split_skill_md(skill_md: str) -> Tuple[str, Optional[str]]:
+    """``(body, description)`` of a SKILL.md: the text below its frontmatter, and the
+    frontmatter's ``description`` when it has one. A body with no frontmatter is returned as is."""
+    text = skill_md or ""
+    if not text.startswith("---"):
+        return text.strip(), None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return text.strip(), None
+    description = None
+    for line in text[3:end].splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == "description" and value.strip():
+            raw = value.strip()
+            try:
+                description = json.loads(raw) if raw.startswith('"') else raw.strip("'")
+            except ValueError:
+                description = raw
+    return text[end + 4:].strip(), description
+
+
+class Skills:
+    """The skills registry (``/v1/skills``) in the shape of Langfuse's Skills API.
+
+    ``get`` picks a version the way Langfuse does: ``version`` that number,
+    ``label`` the version carrying it (``"latest"`` is the newest), neither the
+    version labelled ``"production"``. A missing label raises ``NotFoundError``;
+    there is no fallback. ``name`` is the skill's Langfuse name, its install
+    folder, or ``"<repository>/<name>"``.
+
+    When Langfuse sync is on, every version and label here is mirrored to the
+    workspace's Langfuse project with the same version numbers.
+    """
+
+    def __init__(self, transport: SyncTransport) -> None:
+        self._t = transport
+
+    def list(self) -> List[Dict[str, Any]]:
+        return self._t.request("GET", "/v1/skills")
+
+    def get(
+        self, name: str, *, label: Optional[str] = None, version: Optional[int] = None, include_content: bool = False
+    ) -> Dict[str, Any]:
+        if label is not None and version is not None:
+            raise ValueError("pass either label or version, not both")
+        params = _omit_none(name=name, label=label, version=version)
+        if include_content:
+            params["include_content"] = "true"
+        return self._t.request("GET", "/v1/skills/resolve", params=params)
+
+    def create_version(
+        self, name: str, *, skill_md: str, description: Optional[str] = None, repository: str = "default"
+    ) -> Dict[str, Any]:
+        """Publish the next version of ``name``, creating the skill (in ``repository``) if it
+        does not exist. ``skill_md`` may be a whole SKILL.md: its frontmatter is dropped and
+        its ``description`` used when ``description`` is not given."""
+        body, fm_description = _split_skill_md(skill_md)
+        description = description or fm_description
+        try:
+            current = self.get(name, label="latest")
+        except NotFoundError:
+            if not description:
+                raise ValueError("a new skill needs a description (argument or SKILL.md frontmatter)")
+            created = self._t.request("POST", "/v1/skills", json_body=_omit_none(
+                name=name, repository=repository, description=description, skill_md=body,
+            ))
+            return self.get(created["install_name"] or f"{created['repository']}/{created['name']}", version=1)
+        published = self._t.request(
+            "POST", f"/v1/skills/{seg(current['skill_id'])}/versions",
+            json_body=_omit_none(skill_md=body, description=description),
+        )
+        return self.get(name, version=published["version"])
+
+    def set_labels(self, name: str, version: int, labels: List[str]) -> List[Dict[str, Any]]:
+        """Replace ``version``'s labels; each moves off any other version. Returns the
+        versions whose labels changed."""
+        current = self.get(name, version=version)
+        return self._t.request(
+            "PUT", f"/v1/skills/{seg(current['skill_id'])}/versions/{int(version)}/labels",
+            json_body={"labels": list(labels)},
+        )
+
+
+def skills_available(*skills: Mapping[str, Any]) -> Dict[str, Any]:
+    """Call metadata naming the skills that shaped a call, Langfuse's ``skills_available``
+    shape: ``metadata={**skills_available(skill), ...}``. Each item is a dict with ``name``
+    (``langfuse_name`` is used when present, so a ``get`` result can be passed as is) and
+    an optional ``version``. The gateway puts it on the call's Langfuse span."""
+    items = []
+    for s in skills:
+        name = s.get("langfuse_name") or s.get("name")
+        if name:
+            items.append({"name": name, **({"version": int(s["version"])} if s.get("version") else {})})
+    return {"skills_available": items}

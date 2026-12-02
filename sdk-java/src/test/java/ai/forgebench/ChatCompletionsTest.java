@@ -3,6 +3,7 @@ package ai.forgebench;
 import ai.forgebench.errors.ApiException;
 import ai.forgebench.errors.AuthenticationException;
 import ai.forgebench.errors.BudgetExceededException;
+import ai.forgebench.errors.TokenCapExceededException;
 import ai.forgebench.errors.ForgebenchConnectionException;
 import ai.forgebench.errors.PermissionDeniedException;
 import ai.forgebench.errors.ServerException;
@@ -113,6 +114,43 @@ class ChatCompletionsTest {
     }
 
     @Test
+    void promptIsSentWithoutMessagesAndSurvivesExtraBody() throws Exception {
+        server.on(PATH, MockServer.json(200, chatBody("")));
+        ChatCompletionRequest req = ChatCompletionRequest.builder()
+                .model("gpt-4o")
+                .prompt("claims-summary", "production", null, Map.of("claim", "C-1"))
+                .extraBody(Map.of("metadata", Map.of("k", "v")))
+                .build();
+        client().chat().completions().create(req);
+        JsonNode body = lastBody();
+        assertEquals("claims-summary", body.at("/prompt/id").asText());
+        assertEquals("production", body.at("/prompt/label").asText());
+        assertEquals("C-1", body.at("/prompt/variables/claim").asText());
+        assertFalse(body.has("messages"));
+        assertEquals("v", body.at("/metadata/k").asText());
+    }
+
+    @Test
+    void emptyMessagesWithPromptAreSentAsGiven() throws Exception {
+        server.on(PATH, MockServer.json(200, chatBody("")));
+        ChatCompletionRequest req = ChatCompletionRequest.builder()
+                .model("gpt-4o")
+                .prompt("claims-summary", null, null, Map.of())
+                .messages(List.of())
+                .build();
+        client().chat().completions().create(req);
+        JsonNode body = lastBody();
+        assertTrue(body.get("messages").isArray());
+        assertEquals(0, body.get("messages").size());
+    }
+
+    @Test
+    void emptyMessagesWithoutPromptAreRejected() {
+        assertThrows(IllegalArgumentException.class,
+                () -> ChatCompletionRequest.builder().model("gpt-4o").messages(List.of()).build());
+    }
+
+    @Test
     void budgetGateMapsTo402Exception() {
         server.on(PATH, MockServer.json(402, "{\"detail\":\"monthly budget exceeded\",\"code\":\"budget_exceeded\"}"));
         BudgetExceededException e = assertThrows(BudgetExceededException.class,
@@ -120,6 +158,22 @@ class ChatCompletionsTest {
         assertEquals(402, e.getStatusCode());
         assertEquals("budget_exceeded", e.getCode());
         assertTrue(e.getMessage().contains("budget"));
+    }
+
+    @Test
+    void tokenCapMapsToBudgetSubclassWithFields() {
+        server.on(PATH, MockServer.json(402, "{\"detail\":{\"code\":\"token_cap_exceeded\",\"message\":\"key daily token cap exceeded\","
+                + "\"level\":\"key\",\"period\":\"daily\",\"scope_id\":\"k1\",\"limit_tokens\":1000,"
+                + "\"used_tokens\":990,\"attempted_tokens\":50}}"));
+        BudgetExceededException e = assertThrows(BudgetExceededException.class,
+                () -> client().chat().completions().create(hi()));
+        TokenCapExceededException t = (TokenCapExceededException) e;
+        assertEquals("key", t.getLevel());
+        assertEquals("daily", t.getPeriod());
+        assertEquals("k1", t.getScopeId());
+        assertEquals(Long.valueOf(1000L), t.getLimitTokens());
+        assertEquals(Long.valueOf(990L), t.getUsedTokens());
+        assertEquals(Long.valueOf(50L), t.getAttemptedTokens());
     }
 
     @Test

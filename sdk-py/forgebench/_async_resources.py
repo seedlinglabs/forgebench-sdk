@@ -17,6 +17,7 @@ from ._resources import (
     MessageLike,
     _agent_message_body,
     _omit_none,
+    _split_skill_md,
     _policy_body,
     _parse_speech,
     _parse_transcription,
@@ -35,6 +36,8 @@ from ._resources import (
     logger,
 )
 from ._trace import PARENT_CALL_HEADER, PARENT_OBSERVATION_HEADER, SESSION_HEADER
+from ._exceptions import ConflictError, NotFoundError, ValidationError
+from ._resources import _SERVING_CALL, _task_parent
 from ._transport import AsyncTransport, seg
 from .tracing._tracer import Tracer
 from .types import (
@@ -78,16 +81,18 @@ class AsyncChatStream(_StreamIds):
 
 
 class AsyncCompletions:
-    def __init__(self, transport: AsyncTransport, tracer: Optional[Tracer] = None) -> None:
+    def __init__(self, transport: AsyncTransport, tracer: Optional[Tracer] = None, *, default_model: str = "mock-gpt") -> None:
         self._t = transport
         self._tracer = tracer
+        self._default_model = default_model
 
     async def create(
         self,
         *,
-        messages: List[MessageLike],
-        model: str = "mock-gpt",
+        messages: Optional[List[MessageLike]] = None,
+        model: Optional[str] = None,
         stream: bool = False,
+        prompt: Optional[Mapping[str, Any]] = None,
         temperature: Optional[float] = None,
         max_tokens: Optional[int] = None,
         trace_id: Optional[str] = None,
@@ -98,20 +103,23 @@ class AsyncCompletions:
         user: Optional[str] = None,
         tags: Optional[List[str]] = None,
         dimensions: Optional[Mapping[str, str]] = None,
+        extra_headers: Optional[Mapping[str, str]] = None,
     ) -> Union[ChatCompletion, AsyncChatStream]:
         """See :meth:`forgebench._resources.Completions.create` — identical
         semantics; ``stream=True`` returns an :class:`AsyncChatStream`."""
+        if messages is None and not prompt:
+            raise ValueError("chat.completions.create needs messages or a prompt")
         trace_id, user, session_id, parent_observation = _in_current_trace(
             self._tracer, trace_id, user, session_id
         )
         payload = _chat_payload(
-            model=model,
+            model=self._default_model if model is None else model,
             messages=messages,
             stream=stream,
             temperature=temperature,
             max_tokens=max_tokens,
             trace_id=trace_id,
-            extra=extra_body,
+            extra=({**(extra_body or {}), "prompt": dict(prompt)} if prompt else extra_body),
             metadata=metadata,
             session_id=session_id,
             user=user,
@@ -119,6 +127,8 @@ class AsyncCompletions:
             dimensions=dimensions,
         )
         headers = {PARENT_CALL_HEADER: parent_call_id, PARENT_OBSERVATION_HEADER: parent_observation}
+        if extra_headers:
+            headers.update(extra_headers)
         if stream:
             return AsyncChatStream(self._t, payload, headers)
         data = await self._t.request(
@@ -128,16 +138,17 @@ class AsyncCompletions:
 
 
 class AsyncChat:
-    def __init__(self, transport: AsyncTransport, tracer: Optional[Tracer] = None) -> None:
-        self.completions = AsyncCompletions(transport, tracer)
+    def __init__(self, transport: AsyncTransport, tracer: Optional[Tracer] = None, *, default_model: str = "mock-gpt") -> None:
+        self.completions = AsyncCompletions(transport, tracer, default_model=default_model)
 
 
 class AsyncAgents:
     def __init__(self, transport: AsyncTransport) -> None:
         self._t = transport
 
-    async def list(self) -> List[Agent]:
-        data = await self._t.request("GET", "/v1/agents")
+    async def list(self, *, environment: Optional[str] = None) -> List[Agent]:
+        """Agents, optionally only one environment's instances (``environment`` = its slug)."""
+        data = await self._t.request("GET", "/v1/agents", params=_omit_none(environment=environment))
         items = data if isinstance(data, list) else (data or {}).get("data", [])
         return [Agent.from_dict(a) for a in items]
 
@@ -181,16 +192,49 @@ class AsyncAgents:
         monthly_budget_usd: Optional[float] = None,
         rpm_limit: Optional[int] = None,
         daily_limit_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        daily_token_limit: Optional[int] = None,
         allowed_models: Any = _UNSET,
         issue_credential: bool = True,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         """See :meth:`forgebench._resources.Agents.register`."""
         return await self._t.request("POST", "/v1/agents/register", json_body=_register_body(
             name=name, owner_identity_id=owner_identity_id, model=model, description=description,
             tags=tags, system_prompt=system_prompt, config=config, monthly_budget_usd=monthly_budget_usd,
             rpm_limit=rpm_limit, daily_limit_usd=daily_limit_usd, allowed_models=allowed_models,
-            issue_credential=issue_credential,
+            monthly_token_limit=monthly_token_limit, daily_token_limit=daily_token_limit,
+            issue_credential=issue_credential, environment=environment,
         ))
+
+    async def environments(self, agent_id: str) -> Dict[str, Any]:
+        """One agent in every environment: its instance in each (or ``None``) and the settings that differ from the previous stage."""
+        return await self._t.request("GET", f"/v1/agents/{seg(agent_id)}/environments")
+
+    async def add_to_environment(
+        self,
+        agent_id: str,
+        *,
+        environment: str,
+        monthly_budget_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        issue_credential: bool = True,
+    ) -> Dict[str, Any]:
+        """Place an environment-less agent in ``environment`` (same agent, same key; ``mode`` ``"placed"``), or add an
+        instance of it to another (a new agent and key with its own budget; ``mode`` ``"added"``). An added instance's
+        raw key is in ``credential`` ONCE unless ``issue_credential=False``; ``not_carried_over`` lists what was left behind.
+        Environments need a Pro or Enterprise plan (402 ``plan_required``)."""
+        body = _omit_none(
+            environment=environment, monthly_budget_usd=monthly_budget_usd, monthly_token_limit=monthly_token_limit
+        )
+        if not issue_credential:
+            body["issue_credential"] = False
+        return await self._t.request("POST", f"/v1/agents/{seg(agent_id)}/environments", json_body=body)
+
+    async def promote(self, agent_id: str, *, to: str, dry_run: bool = False) -> Dict[str, Any]:
+        """Promote this instance's settings to its sibling in ``to``. Returns per-field outcomes (``applied``,
+        ``approval_requested``, ``unchanged``, ``refused``; ``would_*`` on ``dry_run``). Keys and budgets are never carried."""
+        return await self._t.request("POST", f"/v1/agents/{seg(agent_id)}/promote", json_body={"to": to, "dry_run": dry_run})
 
     @overload
     async def run(self, agent_id: str, *, message: str, stream: Literal[True],
@@ -289,7 +333,7 @@ class AsyncAgents:
             f"/v1/agents/{seg(callee)}/tasks",
             json_body=body,
             params={"wait": wait},
-            headers={PARENT_CALL_HEADER: parent_call_id},
+            headers={PARENT_CALL_HEADER: _task_parent(parent_call_id)},
         )
         return Task.from_dict(resp)
 
@@ -317,6 +361,7 @@ class AsyncAgents:
         wait: float = 20.0,
         max_tasks: Optional[int] = None,
         stop: Optional[Callable[[], bool]] = None,
+        heartbeat: float = 300.0,
     ) -> int:
         """See :meth:`forgebench._resources.Agents.serve`. ``handler`` may be
         sync or async."""
@@ -327,6 +372,8 @@ class AsyncAgents:
             task = await self.next_task(wait=wait)
             if task is None:
                 continue
+            beat = asyncio.create_task(self._heartbeat(task.id, heartbeat)) if heartbeat > 0 else None
+            serving = _SERVING_CALL.set(task.call_id)
             try:
                 out = handler(task)
                 if inspect.isawaitable(out):
@@ -334,9 +381,29 @@ class AsyncAgents:
                 reply = _coerce_reply(task, out)
             except Exception as exc:  # noqa: BLE001 - a failing handler fails the task, not the loop
                 reply = task.fail(f"{exc.__class__.__name__}: {exc}")
-            await self.reply(task.id, reply)
+            finally:
+                _SERVING_CALL.reset(serving)
+                if beat is not None:
+                    beat.cancel()
+            try:
+                await self.reply(task.id, reply)
+            except (ConflictError, NotFoundError) as exc:
+                logger.warning("forgebench: task %s ended before its reply was recorded: %s", task.id, exc)
             handled += 1
         return handled
+
+    async def _heartbeat(self, task_id: str, interval: float) -> None:
+        """``state: working`` at once, then every ``interval`` seconds until the task is gone or ended."""
+        while True:
+            try:
+                await self._t.request("POST", f"/v1/agents/me/tasks/{seg(task_id)}/result", json_body={"state": "working"})
+            except asyncio.CancelledError:
+                raise
+            except (ConflictError, NotFoundError, ValidationError):
+                return
+            except Exception:  # noqa: BLE001 - a heartbeat never disturbs the handler
+                pass
+            await asyncio.sleep(interval)
 
 
 class AsyncRuns:
@@ -639,6 +706,32 @@ class AsyncVoice:
 
 
 # --- Workflows -------------------------------------------------------------------------------
+class AsyncEnvironments:
+    """``/v1/environments``: the named stages (dev, staging, prod) agents are placed in. Reads work on any plan;
+    writes need an admin on a Pro or Enterprise plan (402 ``plan_required``). ``list`` returns
+    ``{"environments": [...], "entitlement": {"allowed", "required_plan"}}``."""
+
+    def __init__(self, transport: AsyncTransport) -> None:
+        self._t = transport
+
+    async def list(self) -> Dict[str, Any]:
+        return await self._t.request("GET", "/v1/environments")
+
+    async def create(self, *, name: str, slug: Optional[str] = None, is_production: bool = False) -> Dict[str, Any]:
+        return await self._t.request("POST", "/v1/environments", json_body=_omit_none(name=name, slug=slug, is_production=is_production))
+
+    async def update(self, slug: str, *, name: Optional[str] = None, is_production: Optional[bool] = None) -> Dict[str, Any]:
+        return await self._t.request("PATCH", f"/v1/environments/{seg(slug)}", json_body=_omit_none(name=name, is_production=is_production))
+
+    async def reorder(self, order: List[str]) -> List[Dict[str, Any]]:
+        """Set the promotion path: every slug, first stage first."""
+        return await self._t.request("PUT", "/v1/environments/order", json_body={"order": list(order)})
+
+    async def delete(self, slug: str) -> None:
+        """Delete an environment that has no agents (409 otherwise)."""
+        await self._t.request("DELETE", f"/v1/environments/{seg(slug)}")
+
+
 class AsyncWorkflows:
     """Async mirror of :class:`forgebench._resources.Workflows`."""
 
@@ -648,11 +741,11 @@ class AsyncWorkflows:
     async def list(self) -> List[Dict[str, Any]]:
         return await self._t.request("GET", "/v1/workflows")
 
-    async def get(self, slug: str, *, days: Optional[int] = None) -> Dict[str, Any]:
-        return await self._t.request("GET", f"/v1/workflows/{seg(slug)}", params=_omit_none(days=days))
+    async def get(self, slug: str, *, days: Optional[int] = None, environment: Optional[str] = None) -> Dict[str, Any]:
+        return await self._t.request("GET", f"/v1/workflows/{seg(slug)}", params=_omit_none(days=days, environment=environment))
 
-    async def checks(self, slug: str) -> Dict[str, Any]:
-        return await self._t.request("GET", f"/v1/workflows/{seg(slug)}/checks")
+    async def checks(self, slug: str, *, environment: Optional[str] = None) -> Dict[str, Any]:
+        return await self._t.request("GET", f"/v1/workflows/{seg(slug)}/checks", params=_omit_none(environment=environment))
 
     async def register(
         self,
@@ -664,14 +757,28 @@ class AsyncWorkflows:
         slug: Optional[str] = None,
         description: Optional[str] = None,
         issue_credential: bool = True,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         body = _workflow_body(
             name=name, slug=slug, description=description, owner_identity_id=owner_identity_id,
-            steps=[dict(s) for s in steps], edges=[dict(e) for e in edges or []],
+            steps=[dict(s) for s in steps], edges=[dict(e) for e in edges or []], environment=environment,
         )
         if not issue_credential:
             body["issue_credential"] = False
         return await self._t.request("POST", "/v1/workflows", json_body=body)
+
+    async def place_environment(self, slug: str, *, environment: str) -> Dict[str, Any]:
+        """Place every step agent of a workflow that is in no environment into ``environment``, together (409
+        ``placement_breaks_bindings`` if one has a live binding to an agent outside the workflow)."""
+        return await self._t.request("POST", f"/v1/workflows/{seg(slug)}/environment", json_body={"environment": environment})
+
+    async def promote(
+        self, slug: str, *, from_environment: str, to: str, add_missing: bool = False, dry_run: bool = False
+    ) -> Dict[str, Any]:
+        """Promote a workflow's steps, edges and step settings from ``from_environment`` to ``to``. ``add_missing`` adds
+        an instance of a step agent that has none in ``to`` (its raw key is in ``credentials`` ONCE). ``dry_run`` writes nothing."""
+        body = {"from": from_environment, "to": to, "add_missing": add_missing, "dry_run": dry_run}
+        return await self._t.request("POST", f"/v1/workflows/{seg(slug)}/promote", json_body=body)
 
     async def suggestions(self) -> List[Dict[str, Any]]:
         return await self._t.request("GET", "/v1/workflows/suggestions")
@@ -713,10 +820,14 @@ class AsyncWorkflows:
         description: Optional[str] = None,
         allowed_models: Optional[List[str]] = None,
         monthly_budget_usd: Optional[float] = None,
+        monthly_token_limit: Optional[int] = None,
+        environment: Optional[str] = None,
     ) -> Dict[str, Any]:
         body = _workflow_body(
             name=name, model=model, agent_id=agent_id, description=description,
             allowed_models=allowed_models, monthly_budget_usd=monthly_budget_usd,
+            monthly_token_limit=monthly_token_limit,
+            environment=environment,
         )
         return await self._t.request("POST", f"/v1/workflows/{seg(slug)}/steps", json_body=body)
 
@@ -823,3 +934,50 @@ class AsyncWorkflow:
 
     def run(self) -> AsyncWorkflowRun:
         return AsyncWorkflowRun(self._t, self.slug, self._keys)
+
+
+class AsyncSkills:
+    """Async :class:`forgebench._resources.Skills`."""
+
+    def __init__(self, transport: AsyncTransport) -> None:
+        self._t = transport
+
+    async def list(self) -> List[Dict[str, Any]]:
+        return await self._t.request("GET", "/v1/skills")
+
+    async def get(
+        self, name: str, *, label: Optional[str] = None, version: Optional[int] = None, include_content: bool = False
+    ) -> Dict[str, Any]:
+        if label is not None and version is not None:
+            raise ValueError("pass either label or version, not both")
+        params = _omit_none(name=name, label=label, version=version)
+        if include_content:
+            params["include_content"] = "true"
+        return await self._t.request("GET", "/v1/skills/resolve", params=params)
+
+    async def create_version(
+        self, name: str, *, skill_md: str, description: Optional[str] = None, repository: str = "default"
+    ) -> Dict[str, Any]:
+        body, fm_description = _split_skill_md(skill_md)
+        description = description or fm_description
+        try:
+            current = await self.get(name, label="latest")
+        except NotFoundError:
+            if not description:
+                raise ValueError("a new skill needs a description (argument or SKILL.md frontmatter)")
+            created = await self._t.request("POST", "/v1/skills", json_body=_omit_none(
+                name=name, repository=repository, description=description, skill_md=body,
+            ))
+            return await self.get(created["install_name"] or f"{created['repository']}/{created['name']}", version=1)
+        published = await self._t.request(
+            "POST", f"/v1/skills/{seg(current['skill_id'])}/versions",
+            json_body=_omit_none(skill_md=body, description=description),
+        )
+        return await self.get(name, version=published["version"])
+
+    async def set_labels(self, name: str, version: int, labels: List[str]) -> List[Dict[str, Any]]:
+        current = await self.get(name, version=version)
+        return await self._t.request(
+            "PUT", f"/v1/skills/{seg(current['skill_id'])}/versions/{int(version)}/labels",
+            json_body={"labels": list(labels)},
+        )

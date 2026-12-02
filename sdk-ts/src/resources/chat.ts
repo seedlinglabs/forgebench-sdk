@@ -15,6 +15,7 @@ import { currentTraceScope, type Tracer } from "../tracing/tracer.js";
 import type {
   ChatCompletionChunk,
   ChatCompletionRequest,
+  PromptRef,
   ChatCompletionResponse,
 } from "../types.js";
 
@@ -91,6 +92,14 @@ export type ChatStream = AsyncGenerator<ChatCompletionChunk, void, void> & {
   callId: string | null;
 };
 
+/** Build `prompt:` for `chat.create`: `{ model, prompt: promptRef("claims-summary", { label: "production", variables }) }`. */
+export function promptRef(
+  id: string,
+  opts: { label?: string; version?: number; variables?: Record<string, unknown> } = {},
+): PromptRef {
+  return { id, variables: opts.variables ?? {}, ...(opts.label !== undefined && { label: opts.label }), ...(opts.version !== undefined && { version: opts.version }) };
+}
+
 /** Wire body: validates `trace_id`, folds `dimensions` into `metadata.dimensions`. */
 function wireBody(body: ChatCompletionRequest, stream: boolean): Record<string, unknown> {
   validateTraceId(body.trace_id);
@@ -102,6 +111,10 @@ function wireBody(body: ChatCompletionRequest, stream: boolean): Record<string, 
     out.metadata = meta;
   }
   return out;
+}
+
+function requireMessagesOrPrompt(body: ChatCompletionRequest): void {
+  if (!body.prompt && body.messages === undefined) throw new TypeError("chat.create needs messages or a prompt");
 }
 
 export class ChatResource {
@@ -121,6 +134,7 @@ export class ChatResource {
     body: ChatCompletionRequest,
     opts: ChatCallOptions = {},
   ): Promise<ChatCompletionResponse> {
+    requireMessagesOrPrompt(body);
     const { wire, headers } = prepareCall(this.tracer, body, opts, false);
     return this.transport.request<ChatCompletionResponse>(CHAT_PATH, {
       method: "POST",
@@ -145,6 +159,7 @@ export class ChatResource {
    * }
    */
   stream(body: ChatCompletionRequest, opts: ChatCallOptions = {}): ChatStream {
+    requireMessagesOrPrompt(body);
     const { wire, headers } = prepareCall(this.tracer, body, opts, true);
     const transport = this.transport;
     async function* run(): AsyncGenerator<ChatCompletionChunk, void, void> {

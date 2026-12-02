@@ -340,6 +340,7 @@ class Agent:
     system_prompt: Optional[str] = None
     config: Dict[str, Any] = field(default_factory=dict)
     created_at: Optional[str] = None
+    environment: Optional[Dict[str, Any]] = None  # {id, slug, name, is_production} or None
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "Agent":
@@ -378,6 +379,11 @@ class MeteringSummary:
     monthly_limit_usd: float
     spent_usd: float
     remaining_usd: float
+    # Tenant token caps (None = uncapped) and tokens used this UTC month / today.
+    monthly_token_limit: Optional[int] = None
+    daily_token_limit: Optional[int] = None
+    monthly_tokens_used: int = 0
+    daily_tokens_used: int = 0
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> "MeteringSummary":

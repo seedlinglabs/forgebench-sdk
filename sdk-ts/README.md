@@ -46,7 +46,7 @@ const created = await forgebench.workflows.register({
   steps: [{ name: "grading", model: "mock-gpt" }, { name: "retry", model: "mock-gpt" }],
   edges: [{ from: "grading", to: "retry", kind: "sequence" }],
 });
-const keys = Object.fromEntries(created.credentials.map((c) => [c.step, c.credential!.api_key])); // shown once
+const keys = Object.fromEntries(created.credentials.map((c) => [c.step, c.credential!.api_key])); // shown once; `credential` is null for a step that attaches an existing agent ({ agent_id })
 
 const run = forgebench.workflow("question-paper", keys).run();
 await run.step("grading").chat({ model: "mock-gpt", messages });  // uses grading's key
@@ -245,6 +245,50 @@ await forgebench.agents.serve(async (task, reply) => {
 });
 ```
 
+### Governed skills on your own servers
+
+An agent hosted by Forgebench gets its skills composed for it. An agent that runs
+in your own process gets them through `SkillsHook`, using the **agent's own key**:
+
+```ts
+import { Forgebench, SkillsHook } from "@seedlinglabs/forgebench-sdk";
+
+const hook = new SkillsHook({ apiKey: process.env.AGENT_KEY! });   // reads only this agent's skills
+const client = hook.wrap(new Forgebench({ apiKey: process.env.AGENT_KEY! }));  // or new OpenAI({...})
+await client.chat.create({ messages: [{ role: "user", content: "..." }] });
+```
+
+`wrap` patches `chat.create` here and `chat.completions.create` on the OpenAI
+client. Each call adds the agent's optional skills before your system prompt and
+the workspace's mandatory skills after it under `# MANDATORY POLICY`, and sends
+`X-Forgebench-Skills` so the call is attributed to those exact versions. The
+manifest is cached and re-checked with an `ETag` every `refreshMs` (60 s by
+default). If Forgebench is unreachable the cached copy keeps working; with nothing
+cached the hook throws `SkillsUnavailableError` rather than call the model without
+its policy. Without `wrap`, use `await hook.apply(messages)` and `await hook.headers()`.
+
+To pick up a change at once, register a webhook (`POST /v1/skills/webhooks`, admin)
+and pass each delivery, with its raw body, to the hook:
+
+```ts
+app.post("/forgebench-skills", express.raw({ type: "*/*" }), async (req, res) => {
+  try {
+    await hook.handleWebhook(req.body, req.get("X-Forgebench-Signature"), WEBHOOK_SECRET);
+    res.sendStatus(200);
+  } catch {
+    res.sendStatus(401);   // WebhookVerificationError
+  }
+});
+```
+
+`await hook.writeFiles("./skills")` writes each skill as `<name>/SKILL.md` for
+runtimes that load skills from disk (Node only; everything else needs just
+`fetch` and Web Crypto).
+
+The gateway does not rely on the hook. With the agent's
+`config.skill_hooks.enforcement` set to `inject`, a call missing a mandatory skill
+gets it added; with `block`, it is refused with 403 `mandatory_skills_missing`.
+
 ### Voice (1.3.0)
 
 ```ts
@@ -281,6 +325,28 @@ await fb.voice.assets.update(assetId, { expires_at: null }); // null clears a fi
 - **`voice_trace_content`** (policy, default off) gates whether gateway
   transcripts/TTS text AND your telemetry content are recorded on traces.
 
+## Environments
+
+Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
+admin on a Pro or Enterprise plan (402 `plan_required`).
+
+```ts
+await fb.environments.create({ name: "Dev" });
+await fb.environments.create({ name: "Production", is_production: true });
+await fb.environments.list(); // { environments, entitlement: { allowed, required_plan } }
+
+await fb.agents.addToEnvironment(agentId, { environment: "dev" });   // no environment yet: placed, same key
+const added = await fb.agents.addToEnvironment(agentId, { environment: "prod" }); // new instance; added.credential.api_key once
+await fb.agents.environments(agentId);                               // the agent in every environment, with drift
+await fb.agents.promote(agentId, { to: "prod", dry_run: true });     // per-field outcomes; keys and budgets never carry
+await fb.agents.list({ environment: "prod" });
+
+await fb.workflows.placeEnvironment("qp", "dev");
+await fb.workflows.promote("qp", { from: "dev", to: "prod", dry_run: true });
+```
+
+`workflows.register`, `workflows.get`, `workflows.checks` and `agents.register` take `environment` too.
+
 ## Budget enforcement (HTTP 402)
 
 The chokepoint rejects over-budget tenants **before** any provider call, so no
@@ -302,6 +368,28 @@ try {
 
 The seeded demo tenant has a `monthly_limit_usd` of `0.01`, so a short loop of
 `mock-gpt` calls trips a 402 — exactly what `scripts/demo.sh` demonstrates.
+
+### Token caps
+
+Tenants, models, agents and API keys can also carry **token caps** (monthly and
+daily; set in the console, or via `monthly_token_limit` / `daily_token_limit` on
+`agents.register`, workflow steps and `keys.create`). A call that would exceed one
+is rejected with the same 402 *before* the provider is called, as a
+`TokenCapExceededError` — a subclass of `BudgetExceededError`, so the handler above
+still catches it. Check `instanceof TokenCapExceededError` to tell the two apart:
+
+```ts
+import { TokenCapExceededError } from "@seedlinglabs/forgebench-sdk";
+
+try {
+  await forgebench.chat.create({ messages: [{ role: "user", content: "again" }] });
+} catch (err) {
+  if (err instanceof TokenCapExceededError) {
+    // level: "tenant" | "model" | "agent" | "key"; period: "monthly" | "daily"
+    console.error(err.level, err.period, err.usedTokens, "/", err.limitTokens);
+  }
+}
+```
 
 ## Agents, runs, deployments
 
@@ -360,7 +448,7 @@ All non-2xx responses map to a specific subclass of `ForgebenchAPIError`
 | ---- | ----- |
 | 400  | `BadRequestError` |
 | 401  | `AuthenticationError` |
-| 402  | `BudgetExceededError` |
+| 402  | `BudgetExceededError` (`TokenCapExceededError` when `code` is `token_cap_exceeded`) |
 | 403  | `PermissionDeniedError` (RBAC) |
 | 404  | `NotFoundError` |
 | 409  | `ConflictError` |

@@ -38,9 +38,11 @@ from ._async_resources import (
     AsyncRuns,
     AsyncVoice,
     AsyncWorkflow,
+    AsyncEnvironments,
+    AsyncSkills,
     AsyncWorkflows,
 )
-from ._resources import Account, AgentTools, Agents, Audio, Chat, Runs, Voice, Workflow, Workflows
+from ._resources import Account, AgentTools, Agents, Audio, Chat, Environments, Runs, Skills, Voice, Workflow, Workflows
 from ._transport import (
     DEFAULT_BASE_URL,
     DEFAULT_MAX_RETRIES,
@@ -204,6 +206,7 @@ class Forgebench(_Tracing):
         api_key: Optional[str] = None,
         *,
         base_url: Optional[str] = None,
+        default_model: str = "mock-gpt",
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
         default_headers: Optional[Mapping[str, str]] = None,
@@ -221,14 +224,16 @@ class Forgebench(_Tracing):
             http_client=http_client,
         )
         self._tracer = _make_tracer(tracing, api_key=api_key, base_url=base_url, default_headers=default_headers)
-        self.chat = Chat(self._transport, self._tracer)
+        self.chat = Chat(self._transport, self._tracer, default_model=default_model)
         self.audio = Audio(self._transport)
         self.voice = Voice(self._transport)
         self.agents = Agents(self._transport)
         self.runs = Runs(self._transport)
         self.workflows = Workflows(self._transport)
+        self.environments = Environments(self._transport)
         self.agent_tools = AgentTools(self._transport)
         self.account = Account(self._transport)
+        self.skills = Skills(self._transport)
 
     @property
     def base_url(self) -> str:
@@ -274,6 +279,7 @@ class AsyncForgebench(_Tracing):
         api_key: Optional[str] = None,
         *,
         base_url: Optional[str] = None,
+        default_model: str = "mock-gpt",
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
         default_headers: Optional[Mapping[str, str]] = None,
@@ -291,14 +297,16 @@ class AsyncForgebench(_Tracing):
             http_client=http_client,
         )
         self._tracer = _make_tracer(tracing, api_key=api_key, base_url=base_url, default_headers=default_headers)
-        self.chat = AsyncChat(self._transport, self._tracer)
+        self.chat = AsyncChat(self._transport, self._tracer, default_model=default_model)
         self.audio = AsyncAudio(self._transport)
         self.voice = AsyncVoice(self._transport)
         self.agents = AsyncAgents(self._transport)
         self.runs = AsyncRuns(self._transport)
         self.workflows = AsyncWorkflows(self._transport)
+        self.environments = AsyncEnvironments(self._transport)
         self.agent_tools = AsyncAgentTools(self._transport)
         self.account = AsyncAccount(self._transport)
+        self.skills = AsyncSkills(self._transport)
 
     @property
     def base_url(self) -> str:

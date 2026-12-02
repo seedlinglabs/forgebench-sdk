@@ -3,6 +3,7 @@ package ai.forgebench;
 import ai.forgebench.errors.ApiException;
 import ai.forgebench.errors.AuthenticationException;
 import ai.forgebench.errors.BudgetExceededException;
+import ai.forgebench.errors.TokenCapExceededException;
 import ai.forgebench.errors.ConflictException;
 import ai.forgebench.errors.ForgebenchConnectionException;
 import ai.forgebench.errors.ForgebenchException;
@@ -259,10 +260,12 @@ final class Transport {
 
         private final BlockingQueue<Object> queue = new LinkedBlockingQueue<>();
         private volatile Flow.Subscription subscription;
+        private volatile boolean cancelled;
 
         @Override public void onSubscribe(Flow.Subscription s) {
             subscription = s;
-            s.request(Long.MAX_VALUE);
+            if (cancelled) s.cancel();
+            else s.request(Long.MAX_VALUE);
         }
         @Override public void onNext(String line) { queue.add(line); }
         @Override public void onError(Throwable t) { queue.add(t); }
@@ -275,6 +278,7 @@ final class Transport {
 
         /** Stops delivery and wakes a reader blocked in {@link #poll} (as end of body). */
         void cancel() {
+            cancelled = true;
             Flow.Subscription s = subscription;
             if (s != null) s.cancel();
             queue.add(END);
@@ -488,7 +492,11 @@ final class Transport {
 
         switch (status) {
             case 401: throw new AuthenticationException(message, status, code, body, requestId);
-            case 402: throw new BudgetExceededException(message, status, code, body, requestId);
+            case 402:
+                if ("token_cap_exceeded".equals(code)) {
+                    throw new TokenCapExceededException(message, status, code, body, requestId);
+                }
+                throw new BudgetExceededException(message, status, code, body, requestId);
             case 403: throw new PermissionDeniedException(message, status, code, body, requestId);
             case 404: throw new NotFoundException(message, status, code, body, requestId);
             case 409: throw new ConflictException(message, status, code, body, requestId);

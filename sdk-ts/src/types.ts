@@ -24,6 +24,9 @@ export interface WhoAmI {
 export interface CreateApiKeyRequest {
   name: string;
   scopes?: string[];
+  /** Per-key token caps; omit for no per-key token cap. Daily must not exceed monthly. */
+  daily_token_limit?: number | null;
+  monthly_token_limit?: number | null;
 }
 
 /**
@@ -38,6 +41,8 @@ export interface ApiKeyCreated {
   /** Raw secret (`sk_...`). Shown once. */
   api_key: string;
   created_at: string;
+  daily_token_limit?: number | null;
+  monthly_token_limit?: number | null;
 }
 
 /** Safe API-key view — never includes the raw key or its hash. */
@@ -49,6 +54,8 @@ export interface ApiKeyInfo {
   last_used_at: string | null;
   revoked: boolean;
   created_at: string;
+  daily_token_limit?: number | null;
+  monthly_token_limit?: number | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,10 +83,21 @@ export interface ChatMessage {
  * server chokepoint (`extra=ignore`). The SDK never sends them; provider
  * credentials are injected per-tenant from the server-side vault.
  */
+/** A prompt-registry reference: the server renders the variant for the model that answers. */
+export interface PromptRef {
+  id: string;
+  label?: string;
+  version?: number;
+  variables?: Record<string, unknown>;
+}
+
 export interface ChatCompletionRequest {
   /** Defaults to "mock-gpt" server-side when omitted. */
   model?: string;
-  messages: ChatMessage[];
+  /** Optional when `prompt` is sent; with both, these follow the rendered prompt. */
+  messages?: ChatMessage[];
+  /** Registry prompt (see {@link promptRef}). Re-rendered for every model a fallback tries. */
+  prompt?: PromptRef;
   stream?: boolean;
   temperature?: number | null;
   max_tokens?: number | null;
@@ -242,6 +260,8 @@ export interface AgentInfo {
   system_prompt: string | null;
   config: Record<string, unknown>;
   created_at: string;
+  /** The environment this instance is placed in, or null/absent. */
+  environment?: EnvironmentRef | null;
 }
 
 export type DeploymentStatus = "active" | "paused" | "archived";
@@ -288,7 +308,15 @@ export interface MeteringSummary {
   monthly_limit_usd: number;
   spent_usd: number;
   remaining_usd: number;
+  /** Tenant token caps (null = uncapped) and tokens used this UTC month / today. */
+  monthly_token_limit?: number | null;
+  daily_token_limit?: number | null;
+  monthly_tokens_used?: number;
+  daily_tokens_used?: number;
 }
+
+/** Which scope's token cap a {@link TokenCapExceededError} refers to. */
+export type TokenCapLevel = "tenant" | "model" | "agent" | "key";
 
 // ---------------------------------------------------------------------------
 // Generic
@@ -546,10 +574,16 @@ export interface RegisterAgentRequest extends CreateAgentRequest {
   monthly_budget_usd?: number | null;
   rpm_limit?: number | null;
   daily_limit_usd?: number | null;
+  /** Agent monthly token cap (none by default). */
+  monthly_token_limit?: number | null;
+  /** Daily token cap on the agent's credential (none by default). */
+  daily_token_limit?: number | null;
   /** Omitted = the workspace default; `null` = an unrestricted key; a list = that list. */
   allowed_models?: string[] | null;
   /** `false` registers the agent SEALED (no secret in the response). Default true. */
   issue_credential?: boolean;
+  /** Environment slug to create the agent in (Pro/Enterprise). */
+  environment?: string | null;
 }
 
 export interface AgentCredentialSecret {
@@ -566,13 +600,17 @@ export interface RegisteredAgent {
   credential_id?: string | null;
 }
 
-export interface WorkflowStepSpec {
-  name: string;
-  model: string;
+interface WorkflowStepCommon {
   description?: string | null;
   monthly_budget_usd?: number | null;
+  monthly_token_limit?: number | null;
   allowed_models?: string[] | null;
 }
+
+/** A NEW step (registers an agent and key) or an EXISTING agent attached by `agent_id` (no key issued or rotated). */
+export type WorkflowStepSpec =
+  | (WorkflowStepCommon & { name: string; model: string; agent_id?: never })
+  | (WorkflowStepCommon & { agent_id: string; name?: string; model?: never });
 
 export interface WorkflowEdgeSpec {
   from: string;
@@ -589,6 +627,8 @@ export interface RegisterWorkflowRequest {
   edges?: WorkflowEdgeSpec[];
   /** `false` registers every step's agent SEALED (no keys in the response). Default true. */
   issue_credential?: boolean;
+  /** Environment slug the steps live in (Pro/Enterprise). Attached agents must already be in it. */
+  environment?: string | null;
 }
 
 export interface WorkflowInfo {
@@ -601,6 +641,8 @@ export interface WorkflowInfo {
   step_count: number;
   month_spend_usd: number;
   month_calls: number;
+  /** Step count per environment (empty when the workspace has none). */
+  environments?: Array<{ environment: EnvironmentRef | null; step_count: number }>;
 }
 
 export interface WorkflowStepInfo {
@@ -665,6 +707,8 @@ export interface WorkflowMutationResult {
 }
 
 export interface AddWorkflowStepRequest {
+  /** Environment slug for the new step (default: the workflow's current view). */
+  environment?: string | null;
   /** A new agent: `name` + `model`. */
   name?: string;
   model?: string;
@@ -673,6 +717,7 @@ export interface AddWorkflowStepRequest {
   description?: string | null;
   allowed_models?: string[] | null;
   monthly_budget_usd?: number | null;
+  monthly_token_limit?: number | null;
 }
 
 // --- Workflow suggestions (/v1/workflows/suggestions) ---------------------------------------
@@ -723,4 +768,119 @@ export interface AcceptWorkflowSuggestionRequest {
 export interface DismissWorkflowSuggestionResult {
   fingerprint: string;
   status: "dismissed";
+}
+
+
+// --- Environments (/v1/environments, migration 0266) -----------------------------------------
+export interface EnvironmentRef {
+  id: string;
+  slug: string;
+  name: string;
+  is_production: boolean;
+}
+
+export interface EnvironmentInfo {
+  id: string;
+  slug: string;
+  name: string;
+  position: number;
+  is_production: boolean;
+  agent_count: number;
+  created_at: string;
+}
+
+export interface EnvironmentList {
+  environments: EnvironmentInfo[];
+  /** Reads work on any plan; writes need Pro or Enterprise (402 `plan_required`). */
+  entitlement: { allowed: boolean; required_plan: string | null };
+}
+
+export interface CreateEnvironmentRequest {
+  name: string;
+  slug?: string;
+  is_production?: boolean;
+}
+
+export interface AddToEnvironmentRequest {
+  environment: string;
+  monthly_budget_usd?: number;
+  monthly_token_limit?: number;
+  /** `false` registers an added instance SEALED (no key in the response). Default true. */
+  issue_credential?: boolean;
+}
+
+export interface AddToEnvironmentResult {
+  /** `placed`: the agent had no environment (same row, same key). `added`: a new instance (new key). */
+  mode: "placed" | "added";
+  agent: AgentInfo;
+  /** An added instance's raw key, shown ONCE. */
+  credential: AgentCredentialSecret | null;
+  credential_state?: "issued" | "sealed" | null;
+  credential_id?: string | null;
+  not_carried_over: string[];
+}
+
+export interface AgentFamily {
+  agent_id: string;
+  family_id: string | null;
+  environment: EnvironmentRef | null;
+  environments: Array<{
+    environment: EnvironmentRef;
+    position: number;
+    instance: { agent_id: string; name: string; state: string; model: string } | null;
+    is_current: boolean;
+    drift_from: string | null;
+    drift: string[];
+  }>;
+}
+
+export interface PromoteFieldOutcome {
+  field: string;
+  from: unknown;
+  to: unknown;
+  outcome:
+    | "applied"
+    | "approval_requested"
+    | "unchanged"
+    | "refused"
+    | "would_apply"
+    | "would_request_approval";
+  request_id?: string | null;
+  reason?: unknown;
+}
+
+export interface PromoteAgentResult {
+  from_environment: EnvironmentRef;
+  to_environment: EnvironmentRef;
+  from_agent_id: string;
+  to_agent_id: string | null;
+  dry_run: boolean;
+  fields: PromoteFieldOutcome[];
+}
+
+export interface PromoteWorkflowRequest {
+  from: string;
+  to: string;
+  /** Add an instance of a step agent that has none in `to` (its raw key is in `credentials`, once). */
+  add_missing?: boolean;
+  /** Plan only: nothing is written. */
+  dry_run?: boolean;
+}
+
+export interface PromoteWorkflowResult {
+  dry_run: boolean;
+  from_environment: EnvironmentRef;
+  to_environment: EnvironmentRef;
+  steps: Array<{
+    step: string;
+    from_agent_id: string;
+    to_agent_id: string | null;
+    instance_added: boolean;
+    step_created: boolean;
+    would_add_instance: boolean;
+    would_create_step: boolean;
+    fields: PromoteFieldOutcome[];
+  }>;
+  edges: Array<{ from: string; to: string; kind: string; created: boolean; would_create: boolean; binding?: string | null; error?: unknown }>;
+  credentials: WorkflowStepCredential[];
 }
