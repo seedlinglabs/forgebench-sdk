@@ -129,6 +129,9 @@ export class ChatResource {
    * Create a chat completion. Defaults to the offline `mock-gpt` model, which
    * requires no provider key.
    *
+   * Sends one `Idempotency-Key` (minted, or yours from `opts.headers`) on
+   * every retry of this call, so a retry is never billed twice.
+   *
    * @throws BudgetExceededError (402) when the tenant is over budget — raised
    *   before any provider call, so no spend occurs.
    */
@@ -152,8 +155,8 @@ export class ChatResource {
    * `chat.completion.chunk` objects. Iterate with `for await`.
    *
    * The budget gate still runs first, so a 402 is thrown before the stream
-   * opens. Before it opens, a 429 or a failure to connect is retried like any
-   * other write; once events are flowing nothing is retried.
+   * opens. Before it opens, a 429, 5xx or transport failure is retried with
+   * the call's Idempotency-Key; once events are flowing nothing is retried.
    *
    * @example
    * for await (const chunk of forgebench.chat.stream({ messages })) {

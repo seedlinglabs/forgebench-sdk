@@ -15,6 +15,11 @@ import httpx
 class ForgebenchError(Exception):
     """Base class for every error raised by the SDK."""
 
+    #: The ``Idempotency-Key`` the failed call sent (a chat call), else None. A retry
+    #: you make yourself should send it again (``extra_headers={"Idempotency-Key": key}``),
+    #: so the control plane replays or refuses it instead of billing it twice.
+    idempotency_key: Optional[str] = None
+
 
 class ForgebenchConnectionError(ForgebenchError):
     """Network-level failure talking to the control plane (DNS, refused, timeout)."""

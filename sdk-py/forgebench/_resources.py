@@ -316,6 +316,11 @@ class Completions:
         ``extra_headers`` are sent with this request only (same name as the
         OpenAI client's), e.g. the ``X-Forgebench-Skills`` header a
         :class:`forgebench.SkillsHook` adds.
+
+        Each call sends one ``Idempotency-Key`` (a uuid4, or yours from
+        ``extra_headers``) on every retry, so a 5xx or dropped connection is
+        retried without billing twice. A 409 ``idempotency_key_in_flight`` is
+        retried after its Retry-After; a 409 completed or reused never is.
         """
         if messages is None and not prompt:
             raise ValueError("chat.completions.create needs messages or a prompt")

@@ -9,6 +9,12 @@ import type { ErrorBody, TokenCapLevel } from "./types.js";
 
 /** Base class for all SDK-raised errors. */
 export class ForgebenchError extends Error {
+  /**
+   * The `Idempotency-Key` the failed call sent (a chat call), else null. A retry
+   * you make yourself should send it again (`headers: {"Idempotency-Key": key}`),
+   * so the control plane replays or refuses it instead of billing it twice.
+   */
+  idempotencyKey: string | null = null;
   constructor(message: string) {
     super(message);
     this.name = new.target.name;

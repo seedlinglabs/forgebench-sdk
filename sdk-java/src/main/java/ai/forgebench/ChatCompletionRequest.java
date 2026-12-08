@@ -29,6 +29,7 @@ public final class ChatCompletionRequest {
     private final Integer maxTokens;
     private final String traceId;
     private final String parentCallId;
+    private final String idempotencyKey;
     private final Map<String, Object> extraBody;
     private final Map<String, Object> prompt;
 
@@ -40,6 +41,7 @@ public final class ChatCompletionRequest {
         this.maxTokens = b.maxTokens;
         this.traceId = b.traceId;
         this.parentCallId = b.parentCallId;
+        this.idempotencyKey = b.idempotencyKey;
         this.extraBody = b.extraBody == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(b.extraBody));
         this.prompt = b.prompt == null ? null : Collections.unmodifiableMap(new LinkedHashMap<>(b.prompt));
     }
@@ -48,7 +50,10 @@ public final class ChatCompletionRequest {
         return new Builder();
     }
 
-    /** A builder pre-filled with this request — tweak one field for the next turn. */
+    /**
+     * A builder pre-filled with this request — tweak one field for the next turn.
+     * The idempotency key is not copied: the next turn is another call.
+     */
     public Builder toBuilder() {
         Builder b = new Builder();
         b.model = model;
@@ -69,6 +74,7 @@ public final class ChatCompletionRequest {
     public Integer getMaxTokens() { return maxTokens; }
     public String getTraceId() { return traceId; }
     public String getParentCallId() { return parentCallId; }
+    public String getIdempotencyKey() { return idempotencyKey; }
     public Map<String, Object> getExtraBody() { return extraBody; }
     public Map<String, Object> getPrompt() { return prompt; }
 
@@ -129,6 +135,7 @@ public final class ChatCompletionRequest {
         private Integer maxTokens;
         private String traceId;
         private String parentCallId;
+        private String idempotencyKey;
         private Map<String, Object> extraBody;
         private Map<String, Object> prompt;
 
@@ -191,6 +198,17 @@ public final class ChatCompletionRequest {
          */
         public Builder parentCallId(String parentCallId) {
             this.parentCallId = parentCallId;
+            return this;
+        }
+
+        /**
+         * The {@code Idempotency-Key} of this call (1-128 characters). Omit it and
+         * the SDK mints a uuid4 per call; either way the same key rides every
+         * retry, so a retry is never billed twice. Set it to reuse one key across
+         * your own retries of the same call; another call needs another key.
+         */
+        public Builder idempotencyKey(String idempotencyKey) {
+            this.idempotencyKey = idempotencyKey;
             return this;
         }
 

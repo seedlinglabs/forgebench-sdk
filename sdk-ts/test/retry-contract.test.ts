@@ -6,6 +6,9 @@ import { readFileSync } from "node:fs";
 import {
   backoffMs,
   DEFAULT_MAX_RETRIES,
+  IDEMPOTENCY_KEY_HEADER,
+  IDEMPOTENCY_KEY_PATHS,
+  mintsIdempotencyKey,
   parseSSE,
   shouldRetryError,
   shouldRetryStatus,
@@ -154,3 +157,72 @@ test("a stream is never retried once it has started, even a GET", async () => {
   assert.deepEqual(got, ['{"x":1}']);
   assert.equal(calls, 1);
 });
+
+test("Idempotency-Key routes match the contract", () => {
+  const k = contract.idempotency_key;
+  assert.equal(IDEMPOTENCY_KEY_HEADER, k.header);
+  assert.deepEqual([...IDEMPOTENCY_KEY_PATHS].sort(), [...k.paths].sort());
+  assert.equal(k.min_length, 1);
+  assert.equal(k.max_length, 128);
+  for (const c of k.cases) {
+    assert.equal(mintsIdempotencyKey(c.method, c.path), c.key, `${c.method} ${c.path}`);
+  }
+  // A minted key fits the server's length bound.
+  assert.ok(crypto.randomUUID().length <= k.max_length);
+});
+
+test("a keyed POST is retried like an idempotent write; a bare 409 never", async () => {
+  for (const path of contract.idempotency_key.paths as string[]) {
+    for (const [status, retried] of [[503, true], [409, false]] as const) {
+      const keys: Array<string | null> = [];
+      const f: typeof fetch = async (_u, init) => {
+        keys.push(new Headers(init?.headers).get(contract.idempotency_key.header));
+        return keys.length === 1
+          ? new Response("{}", { status, headers: { "retry-after": "0" } })
+          : new Response("{}", { status: 200 });
+      };
+      const t = new Transport({ baseUrl: "http://x", fetch: f, maxRetries: 1 });
+      const p = t.request(path, { method: "POST", body: {} });
+      if (retried) await p;
+      else await assert.rejects(p);
+      assert.equal(keys.length, retried ? 2 : 1, `${path} ${status}`);
+      assert.ok(keys[0] && keys.every((k) => k === keys[0]));
+    }
+  }
+});
+
+type KeyedCase = {
+  name: string;
+  first: { error?: string; status?: number; headers?: Record<string, string>; body?: unknown };
+  retry: boolean;
+  wait_seconds?: number;
+};
+
+for (const c of contract.idempotency_key.retry_cases as KeyedCase[]) {
+  test(`keyed retry case: ${c.name}`, async () => {
+    const keys: Array<string | null> = [];
+    const at: number[] = [];
+    const f: typeof fetch = (_u, init) => {
+      keys.push(new Headers(init?.headers).get(contract.idempotency_key.header));
+      at.push(Date.now());
+      if (keys.length > 1) return Promise.resolve(new Response("{}", { status: 200 }));
+      if (c.first.error === "timeout") {
+        return new Promise((_res, rej) => init!.signal!.addEventListener("abort", () => rej(new Error("aborted"))));
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(c.first.body ?? {}), {
+          status: c.first.status,
+          headers: { "content-type": "application/json", ...(c.first.headers ?? {}) },
+        }),
+      );
+    };
+    const t = new Transport({ baseUrl: "http://x", fetch: f, maxRetries: 1, timeoutMs: 50 });
+    const p = t.request("/v1/chat/completions", { method: "POST", body: {} });
+    if (c.retry) await p;
+    else
+      await assert.rejects(p, (e: unknown) => (e as { idempotencyKey?: unknown }).idempotencyKey === keys[0]);
+    assert.equal(keys.length, c.retry ? 2 : 1, c.name);
+    assert.ok(keys[0] && keys.every((k) => k === keys[0]), c.name);
+    if (c.wait_seconds) assert.ok(at[1]! - at[0]! >= c.wait_seconds * 1000 - 50, `${c.name}: waited ${at[1]! - at[0]!}ms`);
+  });
+}

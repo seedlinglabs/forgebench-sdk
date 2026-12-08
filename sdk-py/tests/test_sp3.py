@@ -83,15 +83,23 @@ def test_trace_id_validated_locally():
             client.chat.completions.create(messages=[{"role": "user", "content": "x"}], trace_id="")
 
 
+# A POST without an Idempotency-Key (chat has one; see test_idempotency.py).
+AGENTS = f"{BASE}/v1/agents"
+
+
+def _unkeyed_post(client):
+    return client._transport.request("POST", "/v1/agents", json_body={})
+
+
 @respx.mock
 def test_post_not_retried_on_5xx_but_get_is():
-    post = respx.post(CHAT).mock(return_value=httpx.Response(500, json={"detail": "boom"}))
-    get = respx.get(f"{BASE}/v1/agents").mock(
+    post = respx.post(AGENTS).mock(return_value=httpx.Response(500, json={"detail": "boom"}))
+    get = respx.get(AGENTS).mock(
         side_effect=[httpx.Response(503), httpx.Response(200, json=[])]
     )
     with Forgebench(api_key=KEY, base_url=BASE, max_retries=2) as client:
         with pytest.raises(ServerError):
-            client.chat.completions.create(messages=[{"role": "user", "content": "x"}])
+            _unkeyed_post(client)
         assert client.agents.list() == []
     assert post.call_count == 1 and get.call_count == 2
 
@@ -100,16 +108,16 @@ def test_post_not_retried_on_5xx_but_get_is():
 def test_post_retried_on_429_and_connect_error_not_on_read_error(monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _s: None)
     ok = httpx.Response(200, json={"id": "1", "created": 1, "model": "m", "choices": [], "usage": {}})
-    route = respx.post(CHAT).mock(side_effect=[httpx.Response(429), httpx.ConnectError("refused"), ok])
+    route = respx.post(AGENTS).mock(side_effect=[httpx.Response(429), httpx.ConnectError("refused"), ok])
     with Forgebench(api_key=KEY, base_url=BASE, max_retries=2) as client:
-        client.chat.completions.create(messages=[{"role": "user", "content": "x"}])
+        _unkeyed_post(client)
     assert route.call_count == 3
 
     route.mock(side_effect=[httpx.ReadError("reset"), ok])
     route.calls.clear()
     with Forgebench(api_key=KEY, base_url=BASE, max_retries=2) as client:
         with pytest.raises(Exception):
-            client.chat.completions.create(messages=[{"role": "user", "content": "x"}])
+            _unkeyed_post(client)
     assert route.call_count == 1
 
 

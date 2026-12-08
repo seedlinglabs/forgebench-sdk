@@ -35,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -54,14 +55,23 @@ import javax.net.ssl.SSLHandshakeException;
  * failures, and Server-Sent Events parsing for streamed chat completions.
  *
  * <p>Retries: reads (GET/PUT/DELETE) retry on 408/425/429/500/502/503/504 and on
- * network errors and read timeouts (contract: packages/sdk-contract/retry.json). Writes (POST/PATCH — a chat call bills and audits) retry
+ * network errors and read timeouts (contract: packages/sdk-contract/retry.json). Writes (POST/PATCH) retry
  * ONLY when the server cannot have processed them: a 429, or a failure to
- * connect. Never on a 5xx or an error after the request was sent: the
- * control plane has no idempotency key, so a replay would be a second
- * billed, audited call (or a second A2A task, or a second tool report).
+ * connect. Never on a 5xx or an error after the request was sent: a replay
+ * would be a second effect (a second A2A task, a second tool report).
  * A write the caller marks idempotent (sending it twice has the same effect
- * as once — trace batches, stored by step id) retries like a read. A stream
- * follows the write rule before it opens; once events flow nothing retries.
+ * as once — trace batches, stored by step id) retries like a read. So does a
+ * POST to an {@link #IDEMPOTENCY_KEY_PATHS} route (chat): it carries one
+ * {@code Idempotency-Key} per call, the same on each retry, and the control
+ * plane claims the key before any budget hold or upstream call, so a retry
+ * replays the stored response or answers 409 and is never billed twice.
+ * Such a call also retries a 409 {@code idempotency_key_in_flight} (the first
+ * call with its key is still running) after its {@code Retry-After}; a 409
+ * completed or reused is final. The key is on the raised error
+ * ({@link ForgebenchException#getIdempotencyKey()}). A client-wide default
+ * {@code Idempotency-Key} header is dropped: every call would share it. A
+ * stream follows its request's rule before it opens; once events flow
+ * nothing retries.
  */
 final class Transport {
     static final String DEFAULT_BASE_URL = "https://api.forgebench.ai";
@@ -75,6 +85,12 @@ final class Transport {
 
     private static final Set<Integer> RETRY_STATUSES = Set.of(408, 425, 429, 500, 502, 503, 504);
     private static final Set<String> UNSAFE_METHODS = Set.of("POST", "PATCH");
+    static final String IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+    static final Set<String> IDEMPOTENCY_KEY_PATHS = Set.of("/v1/chat/completions", "/v1/responses", "/v1/messages");
+    /** The 409 code a keyed call waits out and retries: the first call with its key is still running. */
+    static final String IDEMPOTENCY_KEY_IN_FLIGHT = "idempotency_key_in_flight";
+    // A client-wide Idempotency-Key is dropped with one warning per process (see buildHeaders).
+    static final java.util.concurrent.atomic.AtomicBoolean WARNED_DEFAULT_KEY = new java.util.concurrent.atomic.AtomicBoolean();
     // Headroom over a long poll's server-side wait for the round trip itself.
     private static final Duration LONG_POLL_SLACK = Duration.ofSeconds(15);
 
@@ -110,7 +126,19 @@ final class Transport {
         h.put("Accept", "application/json");
         h.put("User-Agent", "forgebench-sdk-java/" + Version.VERSION);
         if (apiKey != null && !apiKey.isEmpty()) h.put("Authorization", "Bearer " + apiKey);
-        if (extra != null) h.putAll(extra);
+        if (extra != null) {
+            extra.forEach((k, v) -> {
+                if (!k.equalsIgnoreCase(IDEMPOTENCY_KEY_HEADER)) {
+                    h.put(k, v);
+                } else if (WARNED_DEFAULT_KEY.compareAndSet(false, true)) {
+                    // One key shared by every call would make the second call a replay or a 409.
+                    System.getLogger("forgebench").log(System.Logger.Level.WARNING,
+                            "forgebench: ignoring the Idempotency-Key default header; every call would share it. "
+                                    + "Each chat call mints its own key; set one per call with "
+                                    + "ChatCompletionRequest.Builder.idempotencyKey to choose it.");
+                }
+            });
+        }
         return h;
     }
 
@@ -143,9 +171,18 @@ final class Transport {
 
     private JsonNode request(String method, String path, Object jsonBody, Map<String, ?> params,
                              Map<String, String> extraHeaders, Duration longPoll, boolean idempotent) {
-        HttpRequest req = buildRequest(method, path, jsonBody, params, extraHeaders, false, longPoll, null, null);
-        HttpResponse<byte[]> resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), idempotent);
-        raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
+        boolean keyed = mintsIdempotencyKey(method, path);
+        Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
+        String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, false, longPoll, null, null);
+        HttpResponse<byte[]> resp;
+        try {
+            resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), idempotent || keyed, key);
+            raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
+        } catch (ForgebenchException e) {
+            if (key != null) e.setIdempotencyKey(key);
+            throw e;
+        }
         byte[] body = resp.body();
         if (resp.statusCode() == 204 || body == null || body.length == 0) return null;
         try {
@@ -171,7 +208,7 @@ final class Transport {
     HttpResponse<byte[]> requestRaw(String method, String path, Object jsonBody, byte[] rawBody,
                                     String rawContentType, Map<String, String> extraHeaders) {
         HttpRequest req = buildRequest(method, path, jsonBody, null, extraHeaders, false, null, rawBody, rawContentType);
-        HttpResponse<byte[]> resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), false);
+        HttpResponse<byte[]> resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), false, null);
         raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
         return resp;
     }
@@ -215,13 +252,55 @@ final class Transport {
      */
     SseStream streamSse(String method, String path, Object jsonBody, Map<String, ?> params,
                         Map<String, String> extraHeaders, boolean requireTerminal) {
-        HttpRequest req = buildRequest(method, path, jsonBody, params, extraHeaders, true, null, null, null);
-        HttpResponse<StreamBody> resp = send(req, Transport::streamBodyHandler, false);
-        StreamBody body = resp.body();
-        if (body.errorBytes != null) {
-            raiseForResponse(resp.statusCode(), resp.headers(), body.errorBytes);
+        boolean keyed = mintsIdempotencyKey(method, path);
+        Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
+        String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, true, null, null, null);
+        HttpResponse<StreamBody> resp;
+        StreamBody body;
+        try {
+            resp = send(req, Transport::streamBodyHandler, keyed, key);
+            body = resp.body();
+            if (body.errorBytes != null) {
+                raiseForResponse(resp.statusCode(), resp.headers(), body.errorBytes);
+            }
+        } catch (ForgebenchException e) {
+            if (key != null) e.setIdempotencyKey(key);
+            throw e;
         }
         return new SseStream(body.lines, resp.headers(), timeout, streamTimeout, requireTerminal);
+    }
+
+    /** Whether a request gets an {@code Idempotency-Key} (and so retries as idempotent). */
+    static boolean mintsIdempotencyKey(String method, String path) {
+        String route = "/" + path.replaceAll("^/+", "").split("\\?", 2)[0];
+        return "POST".equalsIgnoreCase(method) && IDEMPOTENCY_KEY_PATHS.contains(route);
+    }
+
+    /**
+     * {@code extraHeaders} plus a fresh uuid4 key, unless the caller already set
+     * one for this call (in any case; a client-wide default never counts). The
+     * request is built once and resent as is, so every retry carries the same key.
+     */
+    private static Map<String, String> withIdempotencyKey(boolean keyed, Map<String, String> extraHeaders) {
+        if (!keyed || hasHeader(extraHeaders, IDEMPOTENCY_KEY_HEADER)) {
+            return extraHeaders;
+        }
+        Map<String, String> out = extraHeaders == null ? new LinkedHashMap<>() : new LinkedHashMap<>(extraHeaders);
+        out.put(IDEMPOTENCY_KEY_HEADER, UUID.randomUUID().toString());
+        return out;
+    }
+
+    private static boolean hasHeader(Map<String, String> h, String name) {
+        return headerValue(h, name) != null;
+    }
+
+    private static String headerValue(Map<String, String> h, String name) {
+        if (h == null) return null;
+        for (Map.Entry<String, String> e : h.entrySet()) {
+            if (e.getKey().equalsIgnoreCase(name) && e.getValue() != null) return e.getValue();
+        }
+        return null;
     }
 
     /** Either a live line queue (2xx) or the buffered error body (anything else). */
@@ -334,13 +413,14 @@ final class Transport {
     }
 
     /**
-     * Sends with bounded retries, like the Py/TS SDKs: reads (GET/PUT/DELETE) retry
-     * on 408/425/429/5xx and transport errors; writes (POST/PATCH: a chat call bills and audits)
-     * retry only where the server cannot have processed the request, a 429 or
-     * a failure to connect. Never on a 5xx or a connection dropped mid-request:
-     * the control plane has no idempotency key, so a replay is a second billed call.
+     * Sends with bounded retries, like the Py/TS SDKs: reads (GET/PUT/DELETE) and
+     * idempotent writes (trace batches, keyed chat calls) retry on 408/425/429/5xx and
+     * transport errors; other writes (POST/PATCH) retry only where the server cannot
+     * have processed the request, a 429 or a failure to connect. Never on a 5xx or a
+     * connection dropped mid-request: a replay would be a second effect.
      */
-    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler, boolean idempotent) {
+    private <T> HttpResponse<T> send(HttpRequest req, HttpResponse.BodyHandler<T> handler, boolean idempotent,
+                                     String idempotencyKey) {
         for (int attempt = 0; ; attempt++) {
             HttpResponse<T> resp;
             try {
@@ -361,8 +441,27 @@ final class Transport {
                 sleep(retryAfter(resp.headers(), attempt));
                 continue;
             }
+            if (attempt < maxRetries && idempotencyKey != null && resp.statusCode() == 409
+                    && shouldRetryConflict(errorFor(409, resp.headers(), errorBytes(resp)).getCode())) {
+                // The first call with this key is still running: wait it out, then ask again with the same key.
+                discard(resp);
+                sleep(retryAfter(resp.headers(), attempt));
+                continue;
+            }
             return resp;
         }
+    }
+
+    /** Whether a 409 with server code {@code code} may be retried (contract: retry.json idempotency_key.retry_cases). */
+    static boolean shouldRetryConflict(String code) {
+        return IDEMPOTENCY_KEY_IN_FLIGHT.equals(code);
+    }
+
+    private static byte[] errorBytes(HttpResponse<?> resp) {
+        Object body = resp.body();
+        if (body instanceof byte[]) return (byte[]) body;
+        if (body instanceof StreamBody) return ((StreamBody) body).errorBytes;
+        return null;
     }
 
     /** Whether a response with {@code status} may be retried (see the class comment). */
@@ -442,6 +541,11 @@ final class Transport {
      */
     static void raiseForResponse(int status, HttpHeaders headers, byte[] raw) {
         if (status / 100 == 2) return;
+        throw errorFor(status, headers, raw);
+    }
+
+    /** The most specific {@link ApiException} for a non-2xx response, not thrown. */
+    static ApiException errorFor(int status, HttpHeaders headers, byte[] raw) {
 
         String code = null;
         String detail = null;
@@ -491,20 +595,20 @@ final class Transport {
         String requestId = headers.firstValue("x-request-id").orElse(null);
 
         switch (status) {
-            case 401: throw new AuthenticationException(message, status, code, body, requestId);
+            case 401: return new AuthenticationException(message, status, code, body, requestId);
             case 402:
                 if ("token_cap_exceeded".equals(code)) {
-                    throw new TokenCapExceededException(message, status, code, body, requestId);
+                    return new TokenCapExceededException(message, status, code, body, requestId);
                 }
-                throw new BudgetExceededException(message, status, code, body, requestId);
-            case 403: throw new PermissionDeniedException(message, status, code, body, requestId);
-            case 404: throw new NotFoundException(message, status, code, body, requestId);
-            case 409: throw new ConflictException(message, status, code, body, requestId);
-            case 422: throw new ValidationException(message, status, code, body, requestId);
-            case 429: throw new RateLimitException(message, status, code, body, requestId);
+                return new BudgetExceededException(message, status, code, body, requestId);
+            case 403: return new PermissionDeniedException(message, status, code, body, requestId);
+            case 404: return new NotFoundException(message, status, code, body, requestId);
+            case 409: return new ConflictException(message, status, code, body, requestId);
+            case 422: return new ValidationException(message, status, code, body, requestId);
+            case 429: return new RateLimitException(message, status, code, body, requestId);
             default:
-                if (status >= 500) throw new ServerException(message, status, code, body, requestId);
-                throw new ApiException(message, status, code, body, requestId);
+                if (status >= 500) return new ServerException(message, status, code, body, requestId);
+                return new ApiException(message, status, code, body, requestId);
         }
     }
 }

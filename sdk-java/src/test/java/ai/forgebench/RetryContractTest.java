@@ -115,4 +115,92 @@ class RetryContractTest {
             }
         }
     }
+
+    @Test
+    void idempotencyKeyRoutesMatchTheContract() {
+        JsonNode k = CONTRACT.get("idempotency_key");
+        assertEquals(k.get("header").asText(), Transport.IDEMPOTENCY_KEY_HEADER);
+        Set<String> paths = new HashSet<>();
+        k.get("paths").forEach(n -> paths.add(n.asText()));
+        assertEquals(paths, Transport.IDEMPOTENCY_KEY_PATHS);
+        assertEquals(1, k.get("min_length").asInt());
+        assertEquals(128, k.get("max_length").asInt());
+        assertTrue(java.util.UUID.randomUUID().toString().length() <= k.get("max_length").asInt());
+        for (JsonNode c : k.get("cases")) {
+            assertEquals(c.get("key").asBoolean(),
+                    Transport.mintsIdempotencyKey(c.get("method").asText(), c.get("path").asText()), c.toString());
+        }
+    }
+
+    @Test
+    void aKeyedPostRetriesLikeAnIdempotentWriteButNeverOnAConflict() throws Exception {
+        JsonNode k = CONTRACT.get("idempotency_key");
+        for (JsonNode p : k.get("paths")) {
+            for (int status : new int[] {503, 409}) {
+                try (MockServer server = new MockServer()) {
+                    server.on(p.asText(), MockServer.json(status, "{}"), MockServer.json(200, "{}"));
+                    Transport t = new Transport("sk_x", server.baseUrl(), Duration.ofSeconds(5), Duration.ofSeconds(5), 1, null, null);
+                    try {
+                        t.request("POST", p.asText(), Map.of(), null, null);
+                    } catch (ai.forgebench.errors.ApiException e) {
+                        assertEquals(409, e.getStatusCode());
+                    }
+                    assertEquals(status == 409 ? 1 : 2, server.requests.size(), p + " " + status);
+                    Set<String> keys = new HashSet<>();
+                    server.requests.forEach(r -> keys.add(r.header(k.get("header").asText())));
+                    assertEquals(1, keys.size());
+                    assertTrue(keys.iterator().next() != null);
+                }
+            }
+        }
+    }
+
+    @Test
+    void keyedRetryCasesMatchTheContract() throws Exception {
+        JsonNode k = CONTRACT.get("idempotency_key");
+        String header = k.get("header").asText();
+        String path = "/v1/chat/completions";
+        for (JsonNode c : k.get("retry_cases")) {
+            JsonNode first = c.get("first");
+            boolean timeout = first.has("error") && "timeout".equals(first.get("error").asText());
+            try (MockServer server = new MockServer()) {
+                MockServer.Responder firstResponder = timeout
+                        ? ex -> {
+                            try {
+                                Thread.sleep(450);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                            MockServer.send(ex, 200, "{}", "application/json");
+                        }
+                        : ex -> {
+                            first.get("headers").fields().forEachRemaining(
+                                    h -> ex.getResponseHeaders().set(h.getKey(), h.getValue().asText()));
+                            MockServer.send(ex, first.get("status").asInt(), first.get("body").toString(), "application/json");
+                        };
+                server.on(path, firstResponder, MockServer.json(200, "{}"));
+                Transport t = new Transport("sk_x", server.baseUrl(), Duration.ofMillis(300), Duration.ofSeconds(5), 1, null, null);
+                long started = System.nanoTime();
+                ai.forgebench.errors.ForgebenchException raised = null;
+                try {
+                    t.request("POST", path, Map.of(), null, null);
+                } catch (ai.forgebench.errors.ForgebenchException e) {
+                    raised = e;
+                }
+                long waitedMs = (System.nanoTime() - started) / 1_000_000;
+                String name = c.get("name").asText();
+                List<String> keys = new java.util.ArrayList<>();
+                synchronized (server.requests) {
+                    server.requests.forEach(r -> keys.add(r.header(header)));
+                }
+                assertEquals(c.get("retry").asBoolean() ? 2 : 1, keys.size(), name);
+                assertTrue(keys.get(0) != null && new HashSet<>(keys).size() == 1, name + " " + keys);
+                assertEquals(c.get("retry").asBoolean(), raised == null, name + " " + raised);
+                if (raised != null) assertEquals(keys.get(0), raised.getIdempotencyKey(), name);
+                if (c.has("wait_seconds")) {
+                    assertTrue(waitedMs >= c.get("wait_seconds").asLong() * 1000 - 50, name + " waited " + waitedMs);
+                }
+            }
+        }
+    }
 }

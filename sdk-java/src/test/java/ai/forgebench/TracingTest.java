@@ -383,7 +383,7 @@ class TracingTest {
     }
 
     @Test
-    void aTraceBatchIsRetriedOnA5xxButAChatCallIsNot() throws Exception {
+    void aTraceBatchAndAKeyedChatCallAreBothRetriedOnA5xx() throws Exception {
         // Its own server: setUp's queue already answers these paths with success.
         server.close();
         server = new MockServer();
@@ -397,7 +397,7 @@ class TracingTest {
             }
             assertTrue(fb.flush());
         }
-        assertEquals(1, chats().size(), "a chat call is never replayed after a 5xx");
+        assertEquals(3, chats().size(), "chat too: its Idempotency-Key keeps a retry from billing twice");
         long batches = server.requests.stream().filter(r -> r.path.equals(BATCH)).count();
         assertEquals(2, batches, "the trace batch is: re-sending it is harmless");
     }

@@ -54,6 +54,7 @@ public final class Completions {
     private static Map<String, String> headers(ChatCompletionRequest request) {
         Map<String, String> h = new HashMap<>();
         h.put(Trace.PARENT_CALL_HEADER, request.getParentCallId());
+        h.put(Transport.IDEMPOTENCY_KEY_HEADER, request.getIdempotencyKey());
         return h;
     }
 

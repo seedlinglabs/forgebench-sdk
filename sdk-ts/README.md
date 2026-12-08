@@ -468,11 +468,18 @@ All non-2xx responses map to a specific subclass of `ForgebenchAPIError`
 
 Network and caller abort failures raise `ForgebenchConnectionError`. Timeouts waiting for response headers raise
 `ForgebenchTimeoutError`. Reads retry transient failures (408/425/429/5xx, read timeouts, network errors; shared contract: `packages/sdk-contract/RETRY.md`) with
-exponential backoff + jitter (`maxRetries`, default 2). Writes (`POST`/`PATCH`,
-incl. chat) retry only on 429 or a failed connect — never on a 5xx or a dropped
-connection, since the call may already have run (and been billed); the control
-plane has no idempotency key. A stream follows the same rule before it opens;
-once events are flowing nothing is retried.
+exponential backoff + jitter (`maxRetries`, default 2). Other writes (`POST`/`PATCH`)
+retry only on 429 or a failed connect — never on a 5xx or a dropped connection,
+since the call may already have run.
+
+Chat calls are the exception: each `chat.create` / `chat.stream` sends one
+`Idempotency-Key` (a uuid4, or yours from `headers`) on every retry, so it retries
+like a read and is never billed twice. A retry of a call that already completed
+gets the stored response back (`Idempotent-Replayed: true`) or a `ConflictError`
+(409). A 409 `idempotency_key_in_flight` (the first call is still running) is retried
+after its `Retry-After`; `idempotency_key_completed` / `_reused` never are. The error
+carries the key as `idempotencyKey`. A key in `defaultHeaders` is ignored with a warning.
+A stream retries only before it opens; once events are flowing nothing is retried.
 
 > **Behaviour change in 1.1.0:** `POST`/`PATCH` are no longer retried on 5xx or connection loss
 > (they were in 1.0.x); only 429 and failed-to-connect are retried.
