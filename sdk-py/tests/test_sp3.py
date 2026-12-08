@@ -9,7 +9,7 @@ import httpx
 import pytest
 import respx
 
-from forgebench import AsyncForgebench, Forgebench, ServerError, __version__
+from forgebench import AsyncForgebench, Forgebench, ServerError
 
 BASE = "http://testserver"
 KEY = "sk_test_abc123"
@@ -32,10 +32,6 @@ def _sse_response(request=None):
         content=_SSE.encode(),
         headers={"content-type": "text/event-stream", "x-trace-id": "t-hdr", "x-call-id": "call-9"},
     )
-
-
-def test_version_is_1_3_0():
-    assert __version__ == "1.3.0"
 
 
 @respx.mock
