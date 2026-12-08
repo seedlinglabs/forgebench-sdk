@@ -310,8 +310,10 @@ export class AgentsResource {
    * While a handler runs, a heartbeat (`state: working`) is posted when the
    * task is claimed and then every `heartbeat` seconds (default 300), so the
    * door knows this worker keeps its tasks alive and doesn't take a long task
-   * for a crashed callee. `0` turns it off. A reply refused because the task
-   * already ended (canceled, or failed meanwhile) is logged and skipped.
+   * for a crashed callee. `0` turns it off; the task is then failed only after
+   * the door's longer limit for workers that never heartbeat. A reply refused
+   * because the task already ended (canceled, or failed meanwhile) is logged
+   * and skipped.
    */
   async serve(
     handler: TaskHandler,

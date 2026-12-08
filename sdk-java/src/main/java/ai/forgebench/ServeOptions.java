@@ -55,7 +55,8 @@ public final class ServeOptions {
         /**
          * While a handler runs, post {@code state: working} this often so a
          * long task isn't taken for a crashed callee. Default 5 minutes;
-         * {@link Duration#ZERO} turns it off.
+         * {@link Duration#ZERO} turns it off; the task is then failed only after
+         * the door's longer limit for workers that never heartbeat.
          */
         public Builder heartbeat(Duration heartbeat) {
             this.heartbeat = Objects.requireNonNull(heartbeat, "heartbeat");
