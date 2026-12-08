@@ -113,6 +113,12 @@ const text = await forgebench.chat.streamToText(
 ```
 
 The SDK parses the SSE stream and consumes the terminal `[DONE]` sentinel for you.
+`timeoutMs` bounds each request attempt until response headers arrive. For a
+deadline that also applies while consuming SSE, pass a caller signal such as
+`{ signal: AbortSignal.timeout(90_000) }` to `chat.stream` or streaming
+`agents.run`. Aborting cancels the response body and rejects the next stream
+read with `ForgebenchConnectionError`. An opened stream is never retried.
+
 `chat.stream()` also carries `traceId` / `callId` (set once the response starts):
 
 ```ts
@@ -460,7 +466,7 @@ All non-2xx responses map to a specific subclass of `ForgebenchAPIError`
 | 429  | `RateLimitError` |
 | 5xx  | `InternalServerError` |
 
-Network/abort failures raise `ForgebenchConnectionError`; per-request timeouts raise
+Network and caller abort failures raise `ForgebenchConnectionError`. Timeouts waiting for response headers raise
 `ForgebenchTimeoutError`. Reads retry transient failures (408/425/429/5xx, read timeouts, network errors; shared contract: `packages/sdk-contract/RETRY.md`) with
 exponential backoff + jitter (`maxRetries`, default 2). Writes (`POST`/`PATCH`,
 incl. chat) retry only on 429 or a failed connect — never on a 5xx or a dropped
@@ -477,7 +483,7 @@ once events are flowing nothing is retried.
 new Forgebench({
   baseUrl: "https://api.forgebench.ai",  // default; omit for prod, or pass "http://localhost:8000" for local dev
   apiKey: "sk_...",        // or `token: "<control-plane JWT>"`
-  timeoutMs: 60_000,       // per-request timeout
+  timeoutMs: 60_000,       // response-header timeout per attempt
   maxRetries: 2,           // transient-failure retries
   defaultHeaders: {},      // merged into every request
   fetch: customFetch,      // override for tests / non-global-fetch runtimes

@@ -225,7 +225,7 @@ export class AgentsResource {
       signal: opts.signal,
       timeoutMs: opts.timeoutMs,
     });
-    for await (const data of parseSSE(res, { requireTerminal: true })) {
+    for await (const data of parseSSE(res, { requireTerminal: true, signal: opts.signal })) {
       let event: AgentRunEvent;
       try {
         event = JSON.parse(data) as AgentRunEvent;

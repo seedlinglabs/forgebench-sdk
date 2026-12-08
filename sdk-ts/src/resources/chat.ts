@@ -37,7 +37,9 @@ export const TRACE_ID_HEADER = "X-Trace-Id";
 export const PARENT_OBSERVATION_HEADER = "X-Parent-Observation";
 
 export interface ChatCallOptions {
+  /** Cancels the request and any open SSE body. */
   signal?: AbortSignal;
+  /** Per-call response-header timeout override (ms). */
   timeoutMs?: number;
   /**
    * The `call_id` of the governed call that CAUSED this one — the
@@ -172,7 +174,7 @@ export class ChatResource {
       });
       s.traceId = res.headers.get(TRACE_ID_HEADER) ?? s.traceId;
       s.callId = res.headers.get("x-call-id") ?? s.callId;
-      for await (const data of parseSSE(res)) {
+      for await (const data of parseSSE(res, { signal: opts.signal })) {
         let chunk: ChatCompletionChunk;
         try {
           chunk = JSON.parse(data) as ChatCompletionChunk;

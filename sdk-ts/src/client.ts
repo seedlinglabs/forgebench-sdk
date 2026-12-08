@@ -64,7 +64,7 @@ export interface ForgebenchOptions {
    * use. Mutually exclusive with `apiKey`; if both are given, `apiKey` wins.
    */
   token?: string;
-  /** Per-request timeout in ms (default 60000). */
+  /** Timeout per attempt until response headers arrive (ms, default 60000). */
   timeoutMs?: number;
   /** Max retry attempts on transient failures (default 2). */
   maxRetries?: number;

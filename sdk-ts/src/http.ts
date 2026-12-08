@@ -3,7 +3,7 @@
  * browsers, edge runtimes — no node-only deps). Handles:
  *   - auth header injection (`Authorization: Bearer <apiKey | jwt>`)
  *   - JSON encode/decode + typed error mapping
- *   - per-request timeout via AbortController (composed with caller signals)
+ *   - response-header timeout via AbortController and opt-in SSE cancellation
  *   - bounded retries with exponential backoff + jitter on 429/5xx/network
  *     (writes: only 429 and connect failures — see UNSAFE_METHODS; a stream
  *     follows the same rule before it opens)
@@ -26,7 +26,7 @@ export interface TransportOptions {
   baseUrl?: string;
   /** Bearer token: an API key (`sk_...`) or a control-plane session JWT. */
   token?: string;
-  /** Per-request timeout in ms (default 60000). */
+  /** Timeout per attempt until response headers arrive (ms, default 60000). */
   timeoutMs?: number;
   /** Max retry attempts for transient failures (default 2 => up to 3 tries). */
   maxRetries?: number;
@@ -49,9 +49,9 @@ export interface RequestOptions {
     string | number | boolean | undefined | null | ReadonlyArray<string | number | boolean>
   >;
   headers?: Record<string, string>;
-  /** Per-call timeout override (ms). */
+  /** Per-call response-header timeout override (ms). */
   timeoutMs?: number;
-  /** Caller abort signal, composed with the internal timeout signal. */
+  /** Caller abort signal, composed with the response-header timeout signal. */
   signal?: AbortSignal;
   /**
    * The request has the same effect however often it is sent (trace batches,
@@ -205,7 +205,7 @@ export class Transport {
 
   /**
    * Streaming request: returns the raw `Response` whose body is an SSE stream.
-   * Callers pipe it through {@link parseSSE}. Before the stream opens it
+   * Callers pass the caller signal on to {@link parseSSE}. Before the stream opens it
    * retries like any other write (a 429, or a failure to connect); once the
    * response has started nothing is retried.
    */
@@ -294,11 +294,11 @@ export function backoffMs(attempt: number, retryAfter: string | null): number {
  * An `event: error` frame throws {@link ForgebenchStreamError}. With
  * `requireTerminal` (agent runs), a stream that ends without `[DONE]` or an
  * `agent.run.completed` event also throws. Runtime-agnostic: uses the WHATWG
- * ReadableStream reader; an early `break` cancels the underlying body.
+ * ReadableStream reader. Caller abort or an early `break` cancels the body.
  */
 export async function* parseSSE(
   res: Response,
-  opts: { requireTerminal?: boolean } = {},
+  opts: { requireTerminal?: boolean; signal?: AbortSignal } = {},
 ): AsyncGenerator<string, void, void> {
   if (!res.body) throw new ForgebenchConnectionError("Streaming response has no body");
   const reader = res.body.getReader();
@@ -306,9 +306,33 @@ export async function* parseSSE(
   let buffer = "";
   let terminal = false;
   let sawDone = false;
+  const callerSignal = opts.signal;
+  const signal = callerSignal && typeof AbortSignal.any === "function"
+    ? AbortSignal.any([callerSignal])
+    : callerSignal;
+  let cancellation: Promise<void> | undefined;
+  let abortPoll: ReturnType<typeof setInterval> | undefined;
+  let notifyAbort: () => void = () => undefined;
+  const aborted = new Promise<void>((resolve) => { notifyAbort = resolve; });
+  const cancel = () => cancellation ??= reader.cancel(signal?.reason).catch(() => undefined);
+  const stopObservingAbort = () => {
+    signal?.removeEventListener("abort", onAbort);
+    clearInterval(abortPoll);
+  };
+  const onAbort = () => {
+    stopObservingAbort();
+    void cancel();
+    notifyAbort();
+  };
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw new ForgebenchConnectionError("Streaming request aborted", signal.reason);
+    }
+  };
 
   // Returns the data to yield, null to skip, or throws on an error frame.
   const handle = (rawEvent: string): string | null => {
+    throwIfAborted();
     const { event, data } = extractEvent(rawEvent);
     if (data === null) return null;
     if (event === "error") throw streamErrorFrom(data);
@@ -316,13 +340,26 @@ export async function* parseSSE(
       terminal = sawDone = true;
       return null;
     }
-    if (TERMINAL_EVENT.test(data)) terminal = true;
+    if (opts.requireTerminal && !terminal && isTerminalEvent(data)) terminal = true;
     return data;
   };
 
+  signal?.addEventListener("abort", onAbort, { once: true });
+  // Older runtimes lack dependent signals. An earlier listener can stop the
+  // abort event, but it cannot prevent the signal's aborted state changing.
+  const legacySignal = signal === callerSignal ? signal : undefined;
+  if (legacySignal) {
+    abortPoll = setInterval(() => { if (legacySignal.aborted) onAbort(); }, 25);
+    if (typeof abortPoll === "object") abortPoll.unref?.();
+  }
   try {
+    throwIfAborted();
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        throwIfAborted();
+        throw error;
+      });
+      throwIfAborted();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
@@ -339,6 +376,7 @@ export async function* parseSSE(
     // Flush any trailing event without a terminating blank line.
     const tail = handle(buffer);
     if (tail !== null) yield tail;
+    throwIfAborted();
     if (opts.requireTerminal && !terminal) {
       throw new ForgebenchStreamError(
         "stream ended without agent.run.completed or [DONE] (truncated)",
@@ -346,12 +384,29 @@ export async function* parseSSE(
       );
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    try {
+      const alreadyAborted = signal?.aborted;
+      const cleanup = cancel();
+      if (!alreadyAborted) {
+        await (signal ? Promise.race([cleanup, aborted]) : cleanup);
+        throwIfAborted();
+      }
+    } finally {
+      stopObservingAbort();
+      reader.releaseLock();
+    }
   }
 }
 
-const TERMINAL_EVENT = /"type"\s*:\s*"agent\.run\.completed"/;
+function isTerminalEvent(data: string): boolean {
+  try {
+    const event: unknown = JSON.parse(data);
+    return event !== null && typeof event === "object"
+      && "type" in event && event.type === "agent.run.completed";
+  } catch {
+    return false;
+  }
+}
 
 function streamErrorFrom(data: string): ForgebenchStreamError {
   try {

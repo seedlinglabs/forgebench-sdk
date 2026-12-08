@@ -1,0 +1,8 @@
+{
+  "spec": "Stream.tla",
+  "cases": [
+    {"name": "Stream", "config": "Stream.cfg"},
+    {"name": "NoCancel", "config": "NoCancel.cfg", "violates": "AbortUnblocksPendingRead"},
+    {"name": "Replay", "config": "Replay.cfg", "violates": "NoReplayAfterOpen"}
+  ]
+}
