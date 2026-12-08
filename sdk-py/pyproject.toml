@@ -30,6 +30,7 @@ dependencies = [
 [project.urls]
 Homepage = "https://forgebench.ai"
 Documentation = "https://forgebench.ai/docs/sdk-python"
+Source = "https://github.com/seedlinglabs/forgebench-sdk"
 
 [project.optional-dependencies]
 dev = [

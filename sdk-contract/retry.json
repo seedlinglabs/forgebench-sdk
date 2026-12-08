@@ -1,0 +1,882 @@
+{
+ "_doc": "Shared retry contract for the Python, TypeScript and Java SDKs. See RETRY.md. Every SDK's test suite loads this file.",
+ "version": 1,
+ "retryable_statuses": [
+  408,
+  425,
+  429,
+  500,
+  502,
+  503,
+  504
+ ],
+ "unsafe_methods": [
+  "POST",
+  "PATCH"
+ ],
+ "unsafe_retry_statuses": [
+  429
+ ],
+ "default_max_retries": 2,
+ "backoff": {
+  "_doc": "attempt n waits d = min(base_ms * 2^n, cap_ms), jittered uniformly in [d/2, d]",
+  "base_ms": 500,
+  "cap_ms": 8000
+ },
+ "retry_after": {
+  "_doc": "a Retry-After of non-negative plain decimal seconds (digits with an optional fractional part) replaces the backoff, capped at max_seconds; anything else (an HTTP-date, negative, not a number, hex, exponent, underscores, a type suffix) is ignored and the backoff applies",
+  "max_seconds": 30,
+  "cases": [
+   {
+    "header": "0",
+    "seconds": 0
+   },
+   {
+    "header": "2",
+    "seconds": 2
+   },
+   {
+    "header": "1.5",
+    "seconds": 1.5
+   },
+   {
+    "header": " 3 ",
+    "seconds": 3
+   },
+   {
+    "header": "30",
+    "seconds": 30
+   },
+   {
+    "header": "120",
+    "seconds": 30
+   },
+   {
+    "header": "-3",
+    "seconds": null
+   },
+   {
+    "header": "NaN",
+    "seconds": null
+   },
+   {
+    "header": "abc",
+    "seconds": null
+   },
+   {
+    "header": "Wed, 21 Oct 2026 07:28:00 GMT",
+    "seconds": null
+   },
+   {
+    "header": "0x10",
+    "seconds": null
+   },
+   {
+    "header": "1_0",
+    "seconds": null
+   },
+   {
+    "header": "5d",
+    "seconds": null
+   },
+   {
+    "header": "1e1",
+    "seconds": null
+   },
+   {
+    "header": "+5",
+    "seconds": null
+   },
+   {
+    "header": "",
+    "seconds": null
+   }
+  ]
+ },
+ "error_kinds": {
+  "connect": "failed before any request byte reached the server (refused, DNS, connect timeout, no route, TLS handshake)",
+  "timeout": "read/response timeout or overall deadline after the request may have been sent",
+  "reset": "connection dropped or other transport error after the request was sent"
+ },
+ "status_cases": [
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 408,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 425,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 500,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 502,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 503,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 504,
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 408,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 425,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 500,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 502,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 503,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 504,
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 408,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 425,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 500,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 502,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 503,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 504,
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 408,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 425,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 500,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 502,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 503,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 504,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 408,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 425,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 500,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 502,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 503,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 504,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 408,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 425,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 500,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 502,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 503,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 504,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "status": 422,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 408,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 425,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 429,
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 500,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 502,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 503,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 504,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 400,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 401,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 404,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 409,
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "status": 422,
+   "retry": false
+  }
+ ],
+ "error_cases": [
+  {
+   "method": "GET",
+   "idempotent": false,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "error": "timeout",
+   "retry": true
+  },
+  {
+   "method": "GET",
+   "idempotent": false,
+   "error": "reset",
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "error": "timeout",
+   "retry": true
+  },
+  {
+   "method": "PUT",
+   "idempotent": false,
+   "error": "reset",
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "error": "timeout",
+   "retry": true
+  },
+  {
+   "method": "DELETE",
+   "idempotent": false,
+   "error": "reset",
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "error": "timeout",
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": true,
+   "error": "reset",
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "error": "timeout",
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": true,
+   "error": "reset",
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "error": "timeout",
+   "retry": false
+  },
+  {
+   "method": "POST",
+   "idempotent": false,
+   "error": "reset",
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "error": "connect",
+   "retry": true
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "error": "timeout",
+   "retry": false
+  },
+  {
+   "method": "PATCH",
+   "idempotent": false,
+   "error": "reset",
+   "retry": false
+  }
+ ],
+ "idempotency_key": {
+  "_doc": "A POST to one of these paths carries an Idempotency-Key: the SDK mints one uuid4 per logical call (or keeps the caller's own per-call header; a client-wide default Idempotency-Key header is dropped, never shared by every call), sends the same value on every retry of that call, and retries it as an idempotent write. A 409 idempotency_key_in_flight is retried after its Retry-After (x-should-retry: true); idempotency_key_completed and idempotency_key_reused never are. The key is on the raised error. A stream is retried only before it opens.",
+  "header": "Idempotency-Key",
+  "min_length": 1,
+  "max_length": 128,
+  "replayed_header": "Idempotent-Replayed",
+  "paths": [
+   "/v1/chat/completions",
+   "/v1/responses",
+   "/v1/messages"
+  ],
+  "cases": [
+   {
+    "method": "POST",
+    "path": "/v1/chat/completions",
+    "key": true
+   },
+   {
+    "method": "POST",
+    "path": "/v1/responses",
+    "key": true
+   },
+   {
+    "method": "POST",
+    "path": "/v1/messages",
+    "key": true
+   },
+   {
+    "method": "POST",
+    "path": "v1/chat/completions",
+    "key": true
+   },
+   {
+    "method": "post",
+    "path": "/v1/chat/completions",
+    "key": true
+   },
+   {
+    "method": "GET",
+    "path": "/v1/chat/completions",
+    "key": false
+   },
+   {
+    "method": "POST",
+    "path": "/v1/agents",
+    "key": false
+   },
+   {
+    "method": "POST",
+    "path": "/v1/chat/completions/x",
+    "key": false
+   },
+   {
+    "method": "POST",
+    "path": "/v1/observations/batch",
+    "key": false
+   }
+  ],
+  "retry_cases_doc": "A keyed POST to /v1/chat/completions whose first attempt gets `first` (a response, or the transport error `error`), then 200. `retry`: whether a second attempt (with the same key) is made; `wait_seconds`: the Retry-After the SDK must wait before it. Run with max_retries 1.",
+  "retry_cases": [
+   {
+    "name": "5xx",
+    "first": {
+     "status": 502,
+     "headers": {
+      "retry-after": "0"
+     },
+     "body": {}
+    },
+    "retry": true
+   },
+   {
+    "name": "read timeout",
+    "first": {
+     "error": "timeout"
+    },
+    "retry": true
+   },
+   {
+    "name": "409 in flight",
+    "first": {
+     "status": 409,
+     "headers": {
+      "retry-after": "1",
+      "x-should-retry": "true"
+     },
+     "body": {
+      "detail": {
+       "code": "idempotency_key_in_flight",
+       "message": "idempotency_key_in_flight"
+      }
+     }
+    },
+    "retry": true,
+    "wait_seconds": 1
+   },
+   {
+    "name": "409 completed",
+    "first": {
+     "status": 409,
+     "headers": {
+      "x-should-retry": "false"
+     },
+     "body": {
+      "detail": {
+       "code": "idempotency_key_completed",
+       "message": "idempotency_key_completed"
+      }
+     }
+    },
+    "retry": false
+   },
+   {
+    "name": "409 reused",
+    "first": {
+     "status": 409,
+     "headers": {
+      "x-should-retry": "false"
+     },
+     "body": {
+      "detail": {
+       "code": "idempotency_key_reused",
+       "message": "idempotency_key_reused"
+      }
+     }
+    },
+    "retry": false
+   },
+   {
+    "name": "503 idempotency_unavailable",
+    "first": {
+     "status": 503,
+     "headers": {
+      "retry-after": "1"
+     },
+     "body": {
+      "detail": {
+       "code": "idempotency_unavailable",
+       "message": "idempotency_unavailable"
+      }
+     }
+    },
+    "retry": true,
+    "wait_seconds": 1
+   }
+  ]
+ }
+}
