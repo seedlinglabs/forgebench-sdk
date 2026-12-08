@@ -158,6 +158,10 @@ await forgebench.flush(); // only in short scripts / serverless; long-running ap
 | `getActiveTraceId()` / `getActiveObservationId()` / `await createTraceId(seed?)` | Ids for logs and linking. |
 | `forgebench.flush()` / `forgebench.shutdown()` | Send now / send and stop. |
 
+`createTraceId(seed)` requires `globalThis.crypto.subtle`. On Node 18, enable it
+when starting the application with `node --experimental-global-webcrypto app.mjs`.
+Calls to `createTraceId()` without a seed work with the default Node 18 flags.
+
 The module-level functions record with the most recently created client;
 `forgebench.observe(...)` etc. pin one. `asType` is one of `span`, `agent`,
 `tool`, `chain`, `retriever`, `embedding`, `evaluator`, `guardrail`, `event`;
