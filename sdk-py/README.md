@@ -500,7 +500,7 @@ All errors derive from `forgebench.ForgebenchError`:
 | `ConflictError`           | 409  | Conflicting state                              |
 | `ValidationError`         | 422  | Request body rejected by the control plane     |
 | `RateLimitError`          | 429  | Too many requests (auto-retried up to `max_retries`) |
-| `ServerError`             | 5xx  | Control-plane error (reads auto-retried; writes never) |
+| `ServerError`             | 5xx  | Control-plane error (reads and chat auto-retried; other writes never) |
 | `ForgebenchConnectionError`   | —    | Network failure reaching the control plane     |
 
 Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
@@ -515,12 +515,19 @@ Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
 - `timeout` — per-request timeout in seconds (default `60`).
 - `max_retries` — bounded retries with backoff (default `2`). Reads retry on
   `408`/`425`/`429`/`5xx`, read timeouts and network errors (shared contract:
-  [`sdk-contract/RETRY.md`](../sdk-contract/RETRY.md); trace batches retry like reads). Writes (`POST`/`PATCH`, incl. chat and streams)
+  [`sdk-contract/RETRY.md`](../sdk-contract/RETRY.md); trace batches retry like reads). Other writes (`POST`/`PATCH`)
   retry only on `429` or a failed connect — never on a `5xx` or a dropped
-  connection, since the call may already have run (and been billed); the
-  control plane has no idempotency key. **Behaviour change in 1.1.0:** writes
-  were previously also retried on `5xx`/connection loss.
-- `default_headers` — extra headers merged into every request.
+  connection, since the call may already have run.
+  Chat is the exception: each `chat.completions.create` sends one
+  `Idempotency-Key` (a uuid4, or yours from `extra_headers`) on every retry,
+  so it retries like a read and is never billed twice. A retry of a call that
+  already completed gets the stored response back (`Idempotent-Replayed: true`)
+  or a `ConflictError` (409). A 409 `idempotency_key_in_flight` (the first call
+  is still running) is retried after its `Retry-After`; `idempotency_key_completed`
+  / `_reused` never are. The error carries the key as `idempotency_key`. A stream
+  retries only before it opens.
+- `default_headers` — extra headers merged into every request (an
+  `Idempotency-Key` here is ignored with a warning: pass it per call).
 - `http_client` — bring your own `httpx.Client` / `httpx.AsyncClient`.
 
 Client-supplied `api_key` / `api_base` are never manufactured by the SDK; the

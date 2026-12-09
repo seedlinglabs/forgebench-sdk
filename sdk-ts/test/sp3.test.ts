@@ -86,9 +86,13 @@ test("trace params are sent; dimensions merge into metadata; trace_id validated"
   );
 });
 
+// A POST without an Idempotency-Key (chat has one; see idempotency.test.ts).
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const unkeyedPost = (forgebench: any) => forgebench.transport.request("/v1/agents", { method: "POST", body: {} });
+
 test("POST is not retried on 5xx; GET is", async () => {
   const post = client([json({ detail: "boom" }, 500), json({ id: "1" })], 2);
-  await assert.rejects(post.forgebench.chat.create({ messages: [{ role: "user", content: "x" }] }), InternalServerError);
+  await assert.rejects(unkeyedPost(post.forgebench), InternalServerError);
   assert.equal(post.calls.length, 1);
 
   const get = client([json({}, 503), json([])], 2);
@@ -100,12 +104,12 @@ test("POST is retried on 429 and on a connect failure, not on a mid-request netw
   const refused = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNREFUSED" } });
   const ok = json({ id: "1", choices: [], usage: {} });
   const a = client([json({}, 429), refused, ok], 2);
-  await a.forgebench.chat.create({ messages: [{ role: "user", content: "x" }] });
+  await unkeyedPost(a.forgebench);
   assert.equal(a.calls.length, 3);
 
   const reset = Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
   const b = client([reset, ok], 2);
-  await assert.rejects(b.forgebench.chat.create({ messages: [{ role: "user", content: "x" }] }));
+  await assert.rejects(unkeyedPost(b.forgebench));
   assert.equal(b.calls.length, 1);
 });
 
@@ -145,18 +149,19 @@ test("array query values are appended per element", async () => {
   assert.equal(new URL(calls[0]!.url).search, "?tags=a&tags=b&limit=5");
 });
 
-test("a stream is retried on a 429 before it opens, never on a 5xx", async () => {
+test("a chat stream is retried on a 429 or 5xx before it opens; an unkeyed POST stream not on a 5xx", async () => {
   const sse = () => new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
-  const a = client([json({}, 429), sse], 2);
-  const chunks = [];
-  for await (const c of a.forgebench.chat.stream({ messages: [{ role: "user", content: "x" }] })) chunks.push(c);
-  assert.equal(a.calls.length, 2);
-  assert.equal(chunks.length, 1);
+  for (const first of [429, 503]) {
+    const a = client([json({}, first), sse], 2);
+    const chunks = [];
+    for await (const c of a.forgebench.chat.stream({ messages: [{ role: "user", content: "x" }] })) chunks.push(c);
+    assert.equal(a.calls.length, 2, String(first));
+    assert.equal(chunks.length, 1);
+  }
 
   const b = client([json({ detail: "boom" }, 503), sse], 2);
-  await assert.rejects(async () => {
-    for await (const _ of b.forgebench.chat.stream({ messages: [{ role: "user", content: "x" }] })) void _;
-  }, InternalServerError);
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  await assert.rejects((b.forgebench as any).transport.stream("/v1/agents/a/runs", { method: "POST", body: {} }), InternalServerError);
   assert.equal(b.calls.length, 1);
 });
 

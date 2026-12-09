@@ -3,15 +3,18 @@
  * browsers, edge runtimes — no node-only deps). Handles:
  *   - auth header injection (`Authorization: Bearer <apiKey | jwt>`)
  *   - JSON encode/decode + typed error mapping
- *   - per-request timeout via AbortController (composed with caller signals)
+ *   - response-header timeout via AbortController and opt-in SSE cancellation
  *   - bounded retries with exponential backoff + jitter on 429/5xx/network
- *     (writes: only 429 and connect failures — see UNSAFE_METHODS; a stream
- *     follows the same rule before it opens)
+ *     (writes: only 429 and connect failures — see UNSAFE_METHODS — unless
+ *     idempotent; a chat call carries an Idempotency-Key and so is, and also
+ *     retries a 409 `idempotency_key_in_flight`; a stream follows its
+ *     request's rule before it opens)
  *   - Server-Sent-Events line parsing for streaming chat
  */
 
 import {
   ForgebenchConnectionError,
+  ForgebenchError,
   ForgebenchStreamError,
   ForgebenchTimeoutError,
   errorFromResponse,
@@ -26,11 +29,15 @@ export interface TransportOptions {
   baseUrl?: string;
   /** Bearer token: an API key (`sk_...`) or a control-plane session JWT. */
   token?: string;
-  /** Per-request timeout in ms (default 60000). */
+  /** Timeout per attempt until response headers arrive (ms, default 60000). */
   timeoutMs?: number;
   /** Max retry attempts for transient failures (default 2 => up to 3 tries). */
   maxRetries?: number;
-  /** Extra headers merged into every request. */
+  /**
+   * Extra headers merged into every request. An `Idempotency-Key` here is
+   * dropped (with a warning): one key shared by every call would make the
+   * second call a replay or a 409. Pass a key per call instead.
+   */
   defaultHeaders?: Record<string, string>;
   /** Custom fetch implementation (tests / non-global-fetch runtimes). */
   fetch?: FetchLike;
@@ -49,13 +56,14 @@ export interface RequestOptions {
     string | number | boolean | undefined | null | ReadonlyArray<string | number | boolean>
   >;
   headers?: Record<string, string>;
-  /** Per-call timeout override (ms). */
+  /** Per-call response-header timeout override (ms). */
   timeoutMs?: number;
-  /** Caller abort signal, composed with the internal timeout signal. */
+  /** Caller abort signal, composed with the response-header timeout signal. */
   signal?: AbortSignal;
   /**
    * The request has the same effect however often it is sent (trace batches,
-   * stored by step id): a write marked idempotent retries like a read.
+   * stored by step id): a write marked idempotent retries like a read. A POST
+   * to an {@link IDEMPOTENCY_KEY_PATHS} route is idempotent without this flag.
    */
   idempotent?: boolean;
 }
@@ -63,11 +71,67 @@ export interface RequestOptions {
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504]);
 const USER_AGENT = `forgebench-sdk-ts/${VERSION}`;
 /**
- * Writes (a chat call bills and audits) are retried only when the server
- * cannot have processed them: a 429, or a failure to connect. Never on a 5xx
- * or a dropped connection — the control plane has no idempotency key.
+ * Writes are retried only when the server cannot have processed them: a 429,
+ * or a failure to connect. Never on a 5xx or a dropped connection, unless the
+ * write is idempotent: a replay would be a second effect.
  */
 const UNSAFE_METHODS = new Set(["POST", "PATCH"]);
+
+/** Request header the control plane deduplicates billed calls by (contract: retry.json `idempotency_key`). */
+export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
+/**
+ * Routes a POST to which carries an Idempotency-Key: one per logical call,
+ * the same on each retry. The server claims it before any budget hold or
+ * upstream call, so a retry replays the stored response or answers 409, and is
+ * never billed twice; the call is therefore retried like an idempotent write.
+ */
+export const IDEMPOTENCY_KEY_PATHS: ReadonlySet<string> = new Set([
+  "/v1/chat/completions",
+  "/v1/responses",
+  "/v1/messages",
+]);
+
+/** Whether a request to `path` gets an Idempotency-Key (and so retries as idempotent). */
+export function mintsIdempotencyKey(method: string, path: string): boolean {
+  const route = "/" + path.replace(/^\/+/, "").split("?")[0];
+  return method.toUpperCase() === "POST" && IDEMPOTENCY_KEY_PATHS.has(route);
+}
+
+/** The 409 code a retry may wait out: the first call with this key is still running. */
+export const IDEMPOTENCY_KEY_IN_FLIGHT = "idempotency_key_in_flight";
+
+/** Whether a 409 with server code `code` may be retried (contract: retry.json `idempotency_key.retry_cases`). */
+export function shouldRetryConflict(code: string | null | undefined): boolean {
+  return code === IDEMPOTENCY_KEY_IN_FLIGHT;
+}
+
+type RandomUUID = () => string;
+let nodeRandomUUID: Promise<RandomUUID | null> | undefined;
+
+/** Node 18 has no global `crypto`: its `node:crypto` module does have randomUUID. */
+function loadNodeRandomUUID(): Promise<RandomUUID | null> {
+  const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
+  if (!proc?.versions?.node) return Promise.resolve(null);
+  // A specifier the bundlers leave alone: this branch only ever runs on Node.
+  const specifier = "node:crypto";
+  return import(/* webpackIgnore: true */ /* @vite-ignore */ specifier).then(
+    (m: { randomUUID?: RandomUUID }) => (typeof m.randomUUID === "function" ? m.randomUUID : null),
+    () => null,
+  );
+}
+
+/** A fresh uuid4: `crypto.randomUUID` (Node 19+, browsers, edge), else `node:crypto` (Node 18). */
+async function newIdempotencyKey(): Promise<string> {
+  const c = (globalThis as { crypto?: { randomUUID?: RandomUUID } }).crypto;
+  if (typeof c?.randomUUID === "function") return c.randomUUID();
+  const fromNode = await (nodeRandomUUID ??= loadNodeRandomUUID());
+  if (fromNode) return fromNode();
+  // Last resort. The key only deduplicates this caller's own retries (the
+  // server scopes it per tenant and caller), so it need be unique, not secret.
+  return "10000000-1000-4000-8000-100000000000".replace(/[018]/g, (ch) =>
+    (Number(ch) ^ ((Math.random() * 16) >> (Number(ch) / 4))).toString(16),
+  );
+}
 const CONNECT_ERROR_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -118,7 +182,7 @@ export class Transport {
     this.token = opts.token;
     this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
-    this.defaultHeaders = opts.defaultHeaders ?? {};
+    this.defaultHeaders = withoutIdempotencyKey(opts.defaultHeaders ?? {});
     const f = opts.fetch ?? globalThis.fetch;
     if (typeof f !== "function") {
       throw new Error(
@@ -205,9 +269,9 @@ export class Transport {
 
   /**
    * Streaming request: returns the raw `Response` whose body is an SSE stream.
-   * Callers pipe it through {@link parseSSE}. Before the stream opens it
-   * retries like any other write (a 429, or a failure to connect); once the
-   * response has started nothing is retried.
+   * Callers pass the caller signal on to {@link parseSSE}. Before the stream opens it
+   * retries like any other request to `path` (a keyed chat stream like an
+   * idempotent write); once the response has started nothing is retried.
    */
   async stream(path: string, opts: RequestOptions = {}): Promise<Response> {
     return this.send(path, opts, true);
@@ -219,6 +283,14 @@ export class Transport {
     const hasJson = opts.body !== undefined && opts.body !== null;
     const headers = this.headers(opts.headers, hasJson);
     if (streaming) headers.set("Accept", "text/event-stream");
+    let idempotent = opts.idempotent ?? false;
+    let idempotencyKey: string | null = null;
+    if (mintsIdempotencyKey(method, path)) {
+      // One key per logical call, kept across its retries; the caller's own per-call key wins.
+      if (!headers.has(IDEMPOTENCY_KEY_HEADER)) headers.set(IDEMPOTENCY_KEY_HEADER, await newIdempotencyKey());
+      idempotencyKey = headers.get(IDEMPOTENCY_KEY_HEADER);
+      idempotent = true;
+    }
     const init: RequestInit = {
       method,
       headers,
@@ -232,22 +304,32 @@ export class Transport {
         const res = await this.fetchOnce(url, init, timeoutMs, opts.signal);
         if (res.ok) return res;
 
-        const canRetry = shouldRetryStatus(method, res.status, opts.idempotent) && attempt < this.maxRetries;
+        const canRetry = shouldRetryStatus(method, res.status, idempotent) && attempt < this.maxRetries;
         if (canRetry) {
           await sleep(backoffMs(attempt, res.headers.get("retry-after")));
           // Drain the body so the connection can be reused.
           await res.text().catch(() => undefined);
           continue;
         }
-        throw await this.toApiError(res);
+        const apiErr = await this.toApiError(res);
+        if (
+          idempotencyKey !== null && res.status === 409 && shouldRetryConflict(apiErr.code) &&
+          attempt < this.maxRetries
+        ) {
+          // The first call with this key is still running: wait it out, then ask again with the same key.
+          await sleep(backoffMs(attempt, res.headers.get("retry-after")));
+          continue;
+        }
+        throw apiErr;
       } catch (err) {
         lastErr = err;
         // A caller abort must never retry; a timeout we raised ourselves may.
         const callerAborted = opts.signal?.aborted === true;
-        if (!callerAborted && shouldRetryError(method, err, opts.idempotent) && attempt < this.maxRetries) {
+        if (!callerAborted && shouldRetryError(method, err, idempotent) && attempt < this.maxRetries) {
           await sleep(backoffMs(attempt, null));
           continue;
         }
+        if (idempotencyKey !== null && err instanceof ForgebenchError) err.idempotencyKey = idempotencyKey;
         throw err;
       }
     }
@@ -269,6 +351,22 @@ export class Transport {
     }
     return errorFromResponse(res.status, body, requestId);
   }
+}
+
+let warnedDefaultKey = false;
+
+/** `headers` without an Idempotency-Key (any case), warning once per process when one was there. */
+function withoutIdempotencyKey(headers: Record<string, string>): Record<string, string> {
+  const name = IDEMPOTENCY_KEY_HEADER.toLowerCase();
+  const kept = Object.fromEntries(Object.entries(headers).filter(([k]) => k.toLowerCase() !== name));
+  if (Object.keys(kept).length !== Object.keys(headers).length && !warnedDefaultKey) {
+    warnedDefaultKey = true;
+    console.warn(
+      "forgebench: ignoring the Idempotency-Key in defaultHeaders; every call would share it. " +
+        "Each chat call mints its own key; pass one per call in `headers` to choose it.",
+    );
+  }
+  return kept;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -294,11 +392,11 @@ export function backoffMs(attempt: number, retryAfter: string | null): number {
  * An `event: error` frame throws {@link ForgebenchStreamError}. With
  * `requireTerminal` (agent runs), a stream that ends without `[DONE]` or an
  * `agent.run.completed` event also throws. Runtime-agnostic: uses the WHATWG
- * ReadableStream reader; an early `break` cancels the underlying body.
+ * ReadableStream reader. Caller abort or an early `break` cancels the body.
  */
 export async function* parseSSE(
   res: Response,
-  opts: { requireTerminal?: boolean } = {},
+  opts: { requireTerminal?: boolean; signal?: AbortSignal } = {},
 ): AsyncGenerator<string, void, void> {
   if (!res.body) throw new ForgebenchConnectionError("Streaming response has no body");
   const reader = res.body.getReader();
@@ -306,9 +404,33 @@ export async function* parseSSE(
   let buffer = "";
   let terminal = false;
   let sawDone = false;
+  const callerSignal = opts.signal;
+  const signal = callerSignal && typeof AbortSignal.any === "function"
+    ? AbortSignal.any([callerSignal])
+    : callerSignal;
+  let cancellation: Promise<void> | undefined;
+  let abortPoll: ReturnType<typeof setInterval> | undefined;
+  let notifyAbort: () => void = () => undefined;
+  const aborted = new Promise<void>((resolve) => { notifyAbort = resolve; });
+  const cancel = () => cancellation ??= reader.cancel(signal?.reason).catch(() => undefined);
+  const stopObservingAbort = () => {
+    signal?.removeEventListener("abort", onAbort);
+    clearInterval(abortPoll);
+  };
+  const onAbort = () => {
+    stopObservingAbort();
+    void cancel();
+    notifyAbort();
+  };
+  const throwIfAborted = () => {
+    if (signal?.aborted) {
+      throw new ForgebenchConnectionError("Streaming request aborted", signal.reason);
+    }
+  };
 
   // Returns the data to yield, null to skip, or throws on an error frame.
   const handle = (rawEvent: string): string | null => {
+    throwIfAborted();
     const { event, data } = extractEvent(rawEvent);
     if (data === null) return null;
     if (event === "error") throw streamErrorFrom(data);
@@ -316,13 +438,26 @@ export async function* parseSSE(
       terminal = sawDone = true;
       return null;
     }
-    if (TERMINAL_EVENT.test(data)) terminal = true;
+    if (opts.requireTerminal && !terminal && isTerminalEvent(data)) terminal = true;
     return data;
   };
 
+  signal?.addEventListener("abort", onAbort, { once: true });
+  // Older runtimes lack dependent signals. An earlier listener can stop the
+  // abort event, but it cannot prevent the signal's aborted state changing.
+  const legacySignal = signal === callerSignal ? signal : undefined;
+  if (legacySignal) {
+    abortPoll = setInterval(() => { if (legacySignal.aborted) onAbort(); }, 25);
+    if (typeof abortPoll === "object") abortPoll.unref?.();
+  }
   try {
+    throwIfAborted();
     while (true) {
-      const { done, value } = await reader.read();
+      const { done, value } = await reader.read().catch((error: unknown) => {
+        throwIfAborted();
+        throw error;
+      });
+      throwIfAborted();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
 
@@ -339,6 +474,7 @@ export async function* parseSSE(
     // Flush any trailing event without a terminating blank line.
     const tail = handle(buffer);
     if (tail !== null) yield tail;
+    throwIfAborted();
     if (opts.requireTerminal && !terminal) {
       throw new ForgebenchStreamError(
         "stream ended without agent.run.completed or [DONE] (truncated)",
@@ -346,12 +482,29 @@ export async function* parseSSE(
       );
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+    try {
+      const alreadyAborted = signal?.aborted;
+      const cleanup = cancel();
+      if (!alreadyAborted) {
+        await (signal ? Promise.race([cleanup, aborted]) : cleanup);
+        throwIfAborted();
+      }
+    } finally {
+      stopObservingAbort();
+      reader.releaseLock();
+    }
   }
 }
 
-const TERMINAL_EVENT = /"type"\s*:\s*"agent\.run\.completed"/;
+function isTerminalEvent(data: string): boolean {
+  try {
+    const event: unknown = JSON.parse(data);
+    return event !== null && typeof event === "object"
+      && "type" in event && event.type === "agent.run.completed";
+  } catch {
+    return false;
+  }
+}
 
 function streamErrorFrom(data: string): ForgebenchStreamError {
   try {

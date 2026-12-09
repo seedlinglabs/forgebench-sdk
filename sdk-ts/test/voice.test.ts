@@ -278,6 +278,19 @@ test("agents.run stream: truncated stream raises, completed-without-DONE does no
   assert.equal(ok.length, 1);
 });
 
+test("agents.run stream treats nested completion as data and preserves the DONE sentinel", async () => {
+  const frame = 'data: {"type":"delta","metadata":{"type":"agent.run.completed"}}\n\n';
+  const stream = sseClient(frame).fb.agents.run(AGENT, { message: "hi", stream: true });
+  assert.deepEqual((await stream.next()).value, {
+    type: "delta", metadata: { type: "agent.run.completed" },
+  });
+  await assert.rejects(
+    stream.next(),
+    (error: unknown) => error instanceof ForgebenchStreamError && error.code === "stream_truncated",
+  );
+  assert.equal((await drain(sseClient(frame + "data: [DONE]\n\n").fb)).length, 1);
+});
+
 test("trace header constants: chat vs audio", () => {
   assert.equal(TRACE_ID_HEADER, "X-Trace-Id");
   assert.equal(AUDIO_TRACE_ID_HEADER, "X-Forgebench-Trace-Id");

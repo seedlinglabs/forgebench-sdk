@@ -316,6 +316,11 @@ class Completions:
         ``extra_headers`` are sent with this request only (same name as the
         OpenAI client's), e.g. the ``X-Forgebench-Skills`` header a
         :class:`forgebench.SkillsHook` adds.
+
+        Each call sends one ``Idempotency-Key`` (a uuid4, or yours from
+        ``extra_headers``) on every retry, so a 5xx or dropped connection is
+        retried without billing twice. A 409 ``idempotency_key_in_flight`` is
+        retried after its Retry-After; a 409 completed or reused never is.
         """
         if messages is None and not prompt:
             raise ValueError("chat.completions.create needs messages or a prompt")
@@ -638,10 +643,11 @@ class Agents:
         While a handler runs, a heartbeat (``state: working``) is posted when
         the task is claimed and then every ``heartbeat`` seconds, so the door
         knows this worker keeps its tasks alive and doesn't treat a long task
-        as a crashed callee. ``0`` turns it off (the task is then never failed
-        for silence). A reply the door refuses because the task already ended
-        (canceled, or failed while the handler ran) is logged and skipped; the
-        loop keeps serving.
+        as a crashed callee. ``0`` turns it off; the task is then failed only
+        after the door's longer limit for workers that never heartbeat. A
+        reply the door refuses because the task already ended (canceled, or
+        failed while the handler ran) is logged and skipped; the loop keeps
+        serving.
 
         ``handler(task)`` returns a :class:`TaskReply` (``task.done(...)``,
         ``task.ask(...)``, ``task.fail(...)``), or a plain ``str`` / ``dict``

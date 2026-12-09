@@ -528,7 +528,7 @@ def test_a_trace_batch_is_retried_on_a_5xx_because_resending_it_is_harmless(monk
         with pytest.raises(Exception):
             fb.chat.completions.create(messages=[{"role": "user", "content": "x"}])
     assert fb.flush()
-    assert chat.call_count == 1  # a chat call is still never replayed after a 5xx
+    assert chat.call_count == 3  # chat too: its Idempotency-Key keeps a retry from billing twice
     assert batch.call_count == 2  # the trace batch is
     fb.close()
 

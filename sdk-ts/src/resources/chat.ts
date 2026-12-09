@@ -37,7 +37,9 @@ export const TRACE_ID_HEADER = "X-Trace-Id";
 export const PARENT_OBSERVATION_HEADER = "X-Parent-Observation";
 
 export interface ChatCallOptions {
+  /** Cancels the request and any open SSE body. */
   signal?: AbortSignal;
+  /** Per-call response-header timeout override (ms). */
   timeoutMs?: number;
   /**
    * The `call_id` of the governed call that CAUSED this one — the
@@ -127,6 +129,9 @@ export class ChatResource {
    * Create a chat completion. Defaults to the offline `mock-gpt` model, which
    * requires no provider key.
    *
+   * Sends one `Idempotency-Key` (minted, or yours from `opts.headers`) on
+   * every retry of this call, so a retry is never billed twice.
+   *
    * @throws BudgetExceededError (402) when the tenant is over budget — raised
    *   before any provider call, so no spend occurs.
    */
@@ -150,8 +155,8 @@ export class ChatResource {
    * `chat.completion.chunk` objects. Iterate with `for await`.
    *
    * The budget gate still runs first, so a 402 is thrown before the stream
-   * opens. Before it opens, a 429 or a failure to connect is retried like any
-   * other write; once events are flowing nothing is retried.
+   * opens. Before it opens, a 429, 5xx or transport failure is retried with
+   * the call's Idempotency-Key; once events are flowing nothing is retried.
    *
    * @example
    * for await (const chunk of forgebench.chat.stream({ messages })) {
@@ -172,7 +177,7 @@ export class ChatResource {
       });
       s.traceId = res.headers.get(TRACE_ID_HEADER) ?? s.traceId;
       s.callId = res.headers.get("x-call-id") ?? s.callId;
-      for await (const data of parseSSE(res)) {
+      for await (const data of parseSSE(res, { signal: opts.signal })) {
         let chunk: ChatCompletionChunk;
         try {
           chunk = JSON.parse(data) as ChatCompletionChunk;

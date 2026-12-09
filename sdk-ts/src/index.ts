@@ -48,7 +48,7 @@ export {
 export type { Skill, SkillManifest, SkillsHookOptions, HookMessage } from "./skills.js";
 
 // Streaming/transport helpers (advanced use).
-export { parseSSE } from "./http.js";
+export { parseSSE, IDEMPOTENCY_KEY_HEADER } from "./http.js";
 export type { Transport, TransportOptions, RequestOptions } from "./http.js";
 
 // Resource classes (for typing / advanced composition).

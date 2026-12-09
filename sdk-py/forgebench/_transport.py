@@ -7,33 +7,44 @@ Events parsing for streamed chat completions.
 
 Retries (contract: packages/sdk-contract/retry.json): reads (GET/PUT/DELETE)
 retry on 408/425/429/5xx, read timeouts and transport errors. Writes
-(POST/PATCH — a chat call bills and audits) retry ONLY when the server cannot
-have processed them: a 429, or a failure to connect. Never on a 5xx or a
-dropped connection mid-request — the control plane has no idempotency key, so
-a replay would mean a second billed, traced call. A stream follows the same
-rule before it opens. A write the caller marks ``idempotent`` (sending it
-twice has the same effect as once — trace batches, stored by step id)
-retries like a read.
+(POST/PATCH) retry ONLY when the server cannot have processed them: a 429, or
+a failure to connect. Never on a 5xx or a dropped connection mid-request — a
+replay would be a second effect. A write the caller marks ``idempotent``
+(sending it twice has the same effect as once — trace batches, stored by step
+id) retries like a read. So does a POST to an ``_IDEMPOTENCY_KEY_PATHS`` route
+(chat): it carries one ``Idempotency-Key`` per logical call, the same on each
+retry, and the control plane claims the key before any budget hold or upstream
+call, so a retry replays the stored response or answers 409 and is never
+billed twice. Such a call also retries a 409 ``idempotency_key_in_flight``
+(the first call with its key is still running) after its ``Retry-After``; a
+409 completed or reused is final. The key is on the raised error
+(``idempotency_key``). A stream follows its request's rule before it opens;
+once it has started nothing is retried.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import random
 import re
 import time
+import uuid
 from typing import Any, Callable, Dict, Iterator, Mapping, Optional
 from urllib.parse import quote, urljoin
 
 import httpx
 
 from ._exceptions import (
+    APIError,
     ForgebenchConnectionError,
     StreamError,
     raise_for_response,
 )
 from .version import __version__
+
+logger = logging.getLogger("forgebench")
 
 DEFAULT_BASE_URL = "https://api.forgebench.ai"
 DEFAULT_TIMEOUT = 60.0
@@ -61,8 +72,33 @@ def _build_headers(api_key: Optional[str], extra: Optional[Mapping[str, str]]) -
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     if extra:
-        headers.update(extra)
+        headers.update(_without_idempotency_key(extra))
     return headers
+
+
+_warned_default_key = False
+
+
+def _without_idempotency_key(headers: Mapping[str, str]) -> Dict[str, str]:
+    """Client-wide headers minus any ``Idempotency-Key``: one key shared by every
+    call would make the second call a replay or a 409. Warns once per process."""
+    global _warned_default_key
+    name = "idempotency-key"
+    kept = {k: v for k, v in headers.items() if k.lower() != name}
+    if len(kept) != len(headers) and not _warned_default_key:
+        _warned_default_key = True
+        logger.warning(
+            "forgebench: ignoring the Idempotency-Key in the client's default headers; every call would share "
+            "it. Each chat call mints its own key; pass one per call in extra_headers to choose it."
+        )
+    return kept
+
+
+def _strip_client_idempotency_key(client_headers: httpx.Headers) -> None:
+    """The same rule for a caller-supplied httpx client's own default headers."""
+    if "idempotency-key" in client_headers:
+        _without_idempotency_key({IDEMPOTENCY_KEY_HEADER: client_headers["idempotency-key"]})
+        del client_headers["idempotency-key"]
 
 
 def _full_url(base_url: str, path: str) -> str:
@@ -72,6 +108,48 @@ def _full_url(base_url: str, path: str) -> str:
 _UNSAFE_METHODS = frozenset({"POST", "PATCH"})
 # Raised before a single request byte reached the server.
 _CONNECT_ERRORS = (httpx.ConnectError, httpx.ConnectTimeout)
+
+
+IDEMPOTENCY_KEY_HEADER = "Idempotency-Key"
+_IDEMPOTENCY_KEY_PATHS = frozenset({"/v1/chat/completions", "/v1/responses", "/v1/messages"})
+
+
+def _mints_idempotency_key(method: str, path: str) -> bool:
+    """Whether a request gets an ``Idempotency-Key`` (and so retries as idempotent)."""
+    route = "/" + path.lstrip("/").split("?", 1)[0]
+    return method.upper() == "POST" and route in _IDEMPOTENCY_KEY_PATHS
+
+
+def _with_idempotency_key(
+    headers: Optional[Mapping[str, Optional[str]]],
+) -> "tuple[Dict[str, Optional[str]], str]":
+    """``headers`` plus a fresh uuid4 key unless the caller set one for this call
+    (in any case), and the key sent. A client-wide default never counts."""
+    out = dict(headers or {})
+    name = IDEMPOTENCY_KEY_HEADER.lower()
+    for k, v in out.items():
+        if k.lower() == name and v is not None:
+            return out, v
+    key = str(uuid.uuid4())
+    out[IDEMPOTENCY_KEY_HEADER] = key
+    return out, key
+
+
+IDEMPOTENCY_KEY_IN_FLIGHT = "idempotency_key_in_flight"
+
+
+def _retry_conflict(code: Optional[str]) -> bool:
+    """Whether a 409 with ``code`` may be retried: only while the first call with the key still runs."""
+    return code == IDEMPOTENCY_KEY_IN_FLIGHT
+
+
+def _api_error(response: httpx.Response) -> APIError:
+    """The typed error for a read non-2xx response (not raised)."""
+    try:
+        raise_for_response(response)
+    except APIError as exc:
+        return exc
+    raise AssertionError("not an error response")  # pragma: no cover
 
 
 def _retry_status(method: str, status: int, idempotent: bool = False) -> bool:
@@ -136,6 +214,7 @@ class SyncTransport:
             # Caller-supplied client: merge our auth/UA without clobbering theirs.
             for k, v in _build_headers(api_key, default_headers).items():
                 self._client.headers.setdefault(k, v)
+            _strip_client_idempotency_key(self._client.headers)
 
     @property
     def base_url(self) -> str:
@@ -242,6 +321,11 @@ class SyncTransport:
         idempotent: bool = False,
     ) -> httpx.Response:
         url = _full_url(self._base_url, path)
+        key: Optional[str] = None
+        if _mints_idempotency_key(method, path):
+            # One key per logical call, sent on each of its retries.
+            headers, key = _with_idempotency_key(headers)
+            idempotent = True
         last_exc: Optional[BaseException] = None
         for attempt in range(self._max_retries + 1):
             try:
@@ -260,15 +344,25 @@ class SyncTransport:
                 if attempt < self._max_retries and _retry_exc(method, exc, idempotent):
                     time.sleep(_backoff_seconds(attempt))
                     continue
-                raise ForgebenchConnectionError(
-                    f"failed to reach control plane at {url}: {exc}", cause=exc
-                ) from exc
+                err = ForgebenchConnectionError(f"failed to reach control plane at {url}: {exc}", cause=exc)
+                err.idempotency_key = key
+                raise err from exc
 
             if _retry_status(method, response.status_code, idempotent) and attempt < self._max_retries:
                 delay = _retry_after_seconds(response, attempt)
                 response.close()
                 time.sleep(delay)
                 continue
+            if key is not None and not response.is_success:
+                # A keyed call's error is raised here, carrying its key; an in-flight 409 is waited out.
+                response.read()
+                api_err = _api_error(response)
+                response.close()
+                if response.status_code == 409 and _retry_conflict(api_err.code) and attempt < self._max_retries:
+                    time.sleep(_retry_after_seconds(response, attempt))
+                    continue
+                api_err.idempotency_key = key
+                raise api_err
             return response
         # Unreachable, but keeps type-checkers happy.
         raise ForgebenchConnectionError(  # pragma: no cover
@@ -308,6 +402,7 @@ class AsyncTransport:
         if http_client is not None:
             for k, v in _build_headers(api_key, default_headers).items():
                 self._client.headers.setdefault(k, v)
+            _strip_client_idempotency_key(self._client.headers)
 
     @property
     def base_url(self) -> str:
@@ -424,6 +519,11 @@ class AsyncTransport:
         idempotent: bool = False,
     ) -> httpx.Response:
         url = _full_url(self._base_url, path)
+        key: Optional[str] = None
+        if _mints_idempotency_key(method, path):
+            # One key per logical call, sent on each of its retries.
+            headers, key = _with_idempotency_key(headers)
+            idempotent = True
         last_exc: Optional[BaseException] = None
         for attempt in range(self._max_retries + 1):
             try:
@@ -442,15 +542,25 @@ class AsyncTransport:
                 if attempt < self._max_retries and _retry_exc(method, exc, idempotent):
                     await asyncio.sleep(_backoff_seconds(attempt))
                     continue
-                raise ForgebenchConnectionError(
-                    f"failed to reach control plane at {url}: {exc}", cause=exc
-                ) from exc
+                err = ForgebenchConnectionError(f"failed to reach control plane at {url}: {exc}", cause=exc)
+                err.idempotency_key = key
+                raise err from exc
 
             if _retry_status(method, response.status_code, idempotent) and attempt < self._max_retries:
                 delay = _retry_after_seconds(response, attempt)
                 await response.aclose()
                 await asyncio.sleep(delay)
                 continue
+            if key is not None and not response.is_success:
+                # A keyed call's error is raised here, carrying its key; an in-flight 409 is waited out.
+                await response.aread()
+                api_err = _api_error(response)
+                await response.aclose()
+                if response.status_code == 409 and _retry_conflict(api_err.code) and attempt < self._max_retries:
+                    await asyncio.sleep(_retry_after_seconds(response, attempt))
+                    continue
+                api_err.idempotency_key = key
+                raise api_err
             return response
         raise ForgebenchConnectionError(  # pragma: no cover
             f"failed to reach control plane at {url}", cause=last_exc

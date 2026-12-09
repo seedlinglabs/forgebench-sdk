@@ -94,23 +94,6 @@ def _old_stream_sse(transport: SyncTransport, method: str, path: str):
         response.close()
 
 
-def test_reproduce_old_sync_stream_sse_has_no_overall_deadline():
-    """Reproduction: the OLD stream_sse body, against the trickling
-    response, takes the FULL cumulative trickle time and returns every
-    chunk -- proving nothing bounded the stream as a whole, only
-    (implicitly, via httpx) each individual read."""
-    transport = _sync_transport()
-    start = time.monotonic()
-    chunks = list(_old_stream_sse(transport, "POST", "/v1/chat/completions"))
-    elapsed = time.monotonic() - start
-
-    assert len(chunks) == _CHUNK_COUNT
-    assert elapsed >= _TOTAL_TRICKLE_S * 0.9, (
-        f"reproduction failed -- expected the old code to take roughly the "
-        f"full {_TOTAL_TRICKLE_S:.2f}s trickle, took {elapsed:.3f}s"
-    )
-
-
 def test_sync_stream_sse_enforces_overall_deadline():
     """The FIX: the REAL, current stream_sse, given a deadline shorter than
     the full trickle, cuts the stream off partway through -- well before
@@ -196,20 +179,6 @@ async def _old_async_stream_sse(transport: AsyncTransport, method: str, path: st
                 yield data
     finally:
         await response.aclose()
-
-
-async def test_reproduce_old_async_stream_sse_has_no_overall_deadline():
-    transport = _async_transport()
-    start = time.monotonic()
-    chunks = [c async for c in _old_async_stream_sse(transport, "POST", "/v1/chat/completions")]
-    elapsed = time.monotonic() - start
-    await transport.aclose()
-
-    assert len(chunks) == _CHUNK_COUNT
-    assert elapsed >= _TOTAL_TRICKLE_S * 0.9, (
-        f"reproduction failed -- expected the old async code to take "
-        f"roughly the full {_TOTAL_TRICKLE_S:.2f}s trickle, took {elapsed:.3f}s"
-    )
 
 
 async def test_async_stream_sse_enforces_overall_deadline():

@@ -408,13 +408,20 @@ Every non-2xx response is a typed, unchecked exception (all extend
 
 Network failures raise `ForgebenchConnectionException`. Retries are bounded
 (`maxRetries`, default 2) and honor `Retry-After`. Reads (GET, PUT, DELETE) retry on
-network errors, read timeouts and 408/425/429/500/502/503/504 (shared contract: `packages/sdk-contract/RETRY.md`). Writes (POST/PATCH: a chat call, an
+network errors, read timeouts and 408/425/429/500/502/503/504 (shared contract: `packages/sdk-contract/RETRY.md`). Other writes (POST/PATCH: an
 A2A task, a tool report) retry **only** on a 429 or a failure to connect
 (refused, unknown host, connect timeout, TLS handshake), when the server cannot
-have processed them, never on a 5xx or a dropped connection: the control plane
-has no idempotency key, so a replay would be a second billed call. A stream
-follows the same rule before it opens. Trace batches, whose replay is harmless,
-retry like reads.
+have processed them, never on a 5xx or a dropped connection. Trace batches,
+whose replay is harmless, retry like reads.
+
+Chat calls retry like reads too: each sends one `Idempotency-Key` (a uuid4, or
+`ChatCompletionRequest.builder().idempotencyKey(...)`) on every retry, so a retry
+is never billed twice. A retry of a call that already completed gets the stored
+response back (`Idempotent-Replayed: true`) or a `ConflictException` (409). A 409
+`idempotency_key_in_flight` (the first call is still running) is retried after its
+`Retry-After`; `idempotency_key_completed` / `_reused` never are. The error carries
+the key as `getIdempotencyKey()`. An `Idempotency-Key` set with `defaultHeader` is
+ignored with a warning. A stream retries only before it opens.
 
 ## Configuration
 

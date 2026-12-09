@@ -394,7 +394,7 @@ class ChatCompletionsTest {
         assertThrows(IllegalArgumentException.class, () -> ChatCompletionRequest.builder().build());
     }
 
-    // --- retries: reads retry on 5xx, writes never (no idempotency key) ---------
+    // --- retries: reads and keyed chat calls retry on 5xx, other writes never ---
 
     private static MockServer.Responder busy(int status) {
         return ex -> {
@@ -422,17 +422,134 @@ class ChatCompletionsTest {
         assertEquals(2, server.requests.size());
     }
 
-    @Test
-    void aChatCallIsNeverRetriedOnA5xxItMayHaveBeenBilledFor() {
-        int[] current = new int[1];
-        server.on(PATH, ex -> busy(current[0]).respond(ex));
-        for (int status : new int[] {500, 502, 503, 504}) {
-            server.requests.clear();
-            current[0] = status;
-            ServerException e = assertThrows(ServerException.class, () -> retrying(2).chat().completions().create(hi()));
-            assertEquals(status, e.getStatusCode());
-            assertEquals(1, server.requests.size(), "a " + status + " must not replay a billed call");
+    private List<String> keys() {
+        synchronized (server.requests) {
+            return server.requests.stream().map(r -> r.header("Idempotency-Key")).collect(Collectors.toList());
         }
+    }
+
+    private static void assertOneUuidKey(List<String> keys, int requests) {
+        assertEquals(requests, keys.size());
+        assertTrue(keys.get(0).matches("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"), keys.get(0));
+        assertEquals(1, new java.util.HashSet<>(keys).size(), "one key across the retries: " + keys);
+    }
+
+    @Test
+    void aChatCallIsRetriedOnA5xxWithTheSameIdempotencyKey() {
+        for (int status : new int[] {500, 502, 503, 504}) {
+            server.reset(PATH);
+            server.requests.clear();
+            server.on(PATH, busy(status), MockServer.json(200, chatBody("")));
+            assertEquals(12, retrying(2).chat().completions().create(hi()).getUsage().getTotalTokens());
+            assertOneUuidKey(keys(), 2);
+        }
+    }
+
+    @Test
+    void eachChatCallGetsANewIdempotencyKey() {
+        server.on(PATH, MockServer.json(200, chatBody("")));
+        Forgebench client = retrying(2);
+        client.chat().completions().create(hi());
+        client.chat().completions().create(hi());
+        List<String> keys = keys();
+        assertEquals(2, keys.size());
+        assertFalse(keys.get(0).equals(keys.get(1)));
+    }
+
+    @Test
+    void aCallerSuppliedIdempotencyKeyIsKeptOnEveryRetry() {
+        server.on(PATH, busy(503), MockServer.json(200, chatBody("")));
+        ChatCompletionRequest req = hi().toBuilder().idempotencyKey("mine-1").build();
+        retrying(2).chat().completions().create(req);
+        assertEquals(List.of("mine-1", "mine-1"), keys());
+        assertNull(req.toBuilder().build().getIdempotencyKey(), "the next turn is another call");
+    }
+
+    private static MockServer.Responder conflict(String code, String retryAfter) {
+        return ex -> {
+            ex.getResponseHeaders().set("Retry-After", retryAfter);
+            MockServer.send(ex, 409, "{\"detail\":{\"code\":\"" + code + "\",\"message\":\"x\"}}", "application/json");
+        };
+    }
+
+    @Test
+    void anInFlightConflictIsRetriedWithTheSameKeyAfterRetryAfter() {
+        server.on(PATH, conflict("idempotency_key_in_flight", "1"), MockServer.json(200, chatBody("")));
+        long started = System.nanoTime();
+        assertEquals(12, retrying(2).chat().completions().create(hi()).getUsage().getTotalTokens());
+        assertTrue((System.nanoTime() - started) / 1_000_000 >= 950, "waited the Retry-After");
+        assertOneUuidKey(keys(), 2);
+    }
+
+    @Test
+    void aCompletedOrReusedConflictIsNeverRetriedAndCarriesTheKey() {
+        for (String code : new String[] {"idempotency_key_completed", "idempotency_key_reused"}) {
+            server.reset(PATH);
+            server.requests.clear();
+            server.on(PATH, conflict(code, "0"), MockServer.json(200, chatBody("")));
+            ai.forgebench.errors.ConflictException e = assertThrows(ai.forgebench.errors.ConflictException.class,
+                    () -> retrying(2).chat().completions().create(hi()));
+            assertEquals(code, e.getCode());
+            assertEquals(1, server.requests.size(), code);
+            assertEquals(keys().get(0), e.getIdempotencyKey());
+        }
+    }
+
+    @Test
+    void anInFlightConflictPastMaxRetriesSurfacesWithTheKey() {
+        server.on(PATH, conflict("idempotency_key_in_flight", "0"), conflict("idempotency_key_in_flight", "0"));
+        ChatCompletionRequest req = hi().toBuilder().idempotencyKey("mine-2").build();
+        ai.forgebench.errors.ConflictException e = assertThrows(ai.forgebench.errors.ConflictException.class,
+                () -> retrying(1).chat().completions().create(req));
+        assertEquals("idempotency_key_in_flight", e.getCode());
+        assertEquals("mine-2", e.getIdempotencyKey());
+        assertEquals(List.of("mine-2", "mine-2"), keys());
+    }
+
+    @Test
+    void aStreamedConflictCarriesTheKey() {
+        server.on(PATH, conflict("idempotency_key_reused", "0"));
+        ai.forgebench.errors.ConflictException e = assertThrows(ai.forgebench.errors.ConflictException.class,
+                () -> retrying(2).chat().completions().createStream(hi()));
+        assertEquals(1, server.requests.size());
+        assertEquals(keys().get(0), e.getIdempotencyKey());
+    }
+
+    @Test
+    void aClientWideDefaultIdempotencyKeyIsNeverShared() {
+        Transport.WARNED_DEFAULT_KEY.set(false);
+        java.util.logging.Logger log = java.util.logging.Logger.getLogger("forgebench");
+        List<String> warnings = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.logging.Handler h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { warnings.add(r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(h);
+        try {
+            server.on(PATH, MockServer.json(200, chatBody("")));
+            Forgebench client = Forgebench.builder().apiKey(KEY).baseUrl(server.baseUrl()).maxRetries(0)
+                    .defaultHeader("idempotency-key", "shared").build();
+            client.chat().completions().create(hi());
+            client.chat().completions().create(hi());
+            client.chat().completions().create(hi().toBuilder().idempotencyKey("per-call").build());
+            Forgebench.builder().apiKey(KEY).baseUrl(server.baseUrl()).defaultHeader("Idempotency-Key", "x").build();
+            List<String> keys = keys();
+            assertTrue(keys.get(0).matches("[0-9a-f-]{36}"), keys.get(0));
+            assertTrue(keys.get(1).matches("[0-9a-f-]{36}"), keys.get(1));
+            assertFalse(keys.get(0).equals(keys.get(1)));
+            assertEquals("per-call", keys.get(2));
+            assertEquals(1, warnings.stream().filter(m -> m.contains("Idempotency-Key")).count(), warnings.toString());
+        } finally {
+            log.removeHandler(h);
+        }
+    }
+
+    @Test
+    void otherRequestsCarryNoIdempotencyKey() {
+        server.on("/v1/agents", MockServer.json(200, "[]"));
+        retrying(2).agents().list();
+        assertNull(server.last().header("Idempotency-Key"));
     }
 
     @Test
@@ -443,18 +560,36 @@ class ChatCompletionsTest {
     }
 
     @Test
-    void aChatCallIsNotRetriedWhenTheConnectionDropsAfterItWasSent() {
+    void aChatCallIsRetriedWithItsKeyWhenTheConnectionDropsAfterItWasSent() {
         // The server read the whole request (and might have billed it), then the
-        // connection died before any response: exactly the double-billing case.
-        server.on(PATH, ex -> ex.close());
-        assertThrows(ForgebenchConnectionException.class, () -> retrying(2).chat().completions().create(hi()));
+        // connection died: the retry carries the same key, so it cannot bill twice.
+        server.on(PATH, ex -> ex.close(), MockServer.json(200, chatBody("")));
+        retrying(2).chat().completions().create(hi());
+        assertOneUuidKey(keys(), 2);
+    }
+
+    @Test
+    void anUnkeyedWriteIsNotRetriedWhenTheConnectionDropsAfterItWasSent() {
+        server.on("/v1/agents", ex -> ex.close());
+        Transport t = new Transport(KEY, server.baseUrl(), Duration.ofSeconds(5), Duration.ofSeconds(5), 2, null, null);
+        assertThrows(ForgebenchConnectionException.class, () -> t.request("POST", "/v1/agents", Map.of(), null, null));
         assertEquals(1, server.requests.size());
     }
 
     @Test
-    void aStreamedChatCallIsNotRetriedOnA5xx() {
-        server.on(PATH, busy(503));
-        assertThrows(ServerException.class, () -> retrying(2).chat().completions().createStream(hi()));
+    void aStreamedChatCallIsRetriedOnA5xxBeforeItOpensWithTheSameKey() {
+        server.on(PATH, busy(503), MockServer.sse("data: [DONE]\n\n"));
+        try (ChatCompletionStream s = retrying(2).chat().completions().createStream(hi())) {
+            s.stream().count();
+        }
+        assertOneUuidKey(keys(), 2);
+    }
+
+    @Test
+    void anUnkeyedPostStreamIsNotRetriedOnA5xx() {
+        server.on("/v1/agents/a/runs", busy(503));
+        Transport t = new Transport(KEY, server.baseUrl(), Duration.ofSeconds(5), Duration.ofSeconds(5), 2, null, null);
+        assertThrows(ServerException.class, () -> t.streamSse("POST", "/v1/agents/a/runs", Map.of(), null, null));
         assertEquals(1, server.requests.size());
     }
 

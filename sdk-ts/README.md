@@ -113,6 +113,12 @@ const text = await forgebench.chat.streamToText(
 ```
 
 The SDK parses the SSE stream and consumes the terminal `[DONE]` sentinel for you.
+`timeoutMs` bounds each request attempt until response headers arrive. For a
+deadline that also applies while consuming SSE, pass a caller signal such as
+`{ signal: AbortSignal.timeout(90_000) }` to `chat.stream` or streaming
+`agents.run`. Aborting cancels the response body and rejects the next stream
+read with `ForgebenchConnectionError`. An opened stream is never retried.
+
 `chat.stream()` also carries `traceId` / `callId` (set once the response starts):
 
 ```ts
@@ -157,6 +163,10 @@ await forgebench.flush(); // only in short scripts / serverless; long-running ap
 | `updateActiveObservation({...})` / `updateActiveTrace({ userId, sessionId, tags, metadata, name })` | Update the active step / the trace. |
 | `getActiveTraceId()` / `getActiveObservationId()` / `await createTraceId(seed?)` | Ids for logs and linking. |
 | `forgebench.flush()` / `forgebench.shutdown()` | Send now / send and stop. |
+
+`createTraceId(seed)` requires `globalThis.crypto.subtle`. On Node 18, enable it
+when starting the application with `node --experimental-global-webcrypto app.mjs`.
+Calls to `createTraceId()` without a seed work with the default Node 18 flags.
 
 The module-level functions record with the most recently created client;
 `forgebench.observe(...)` etc. pin one. `asType` is one of `span`, `agent`,
@@ -456,13 +466,20 @@ All non-2xx responses map to a specific subclass of `ForgebenchAPIError`
 | 429  | `RateLimitError` |
 | 5xx  | `InternalServerError` |
 
-Network/abort failures raise `ForgebenchConnectionError`; per-request timeouts raise
+Network and caller abort failures raise `ForgebenchConnectionError`. Timeouts waiting for response headers raise
 `ForgebenchTimeoutError`. Reads retry transient failures (408/425/429/5xx, read timeouts, network errors; shared contract: `packages/sdk-contract/RETRY.md`) with
-exponential backoff + jitter (`maxRetries`, default 2). Writes (`POST`/`PATCH`,
-incl. chat) retry only on 429 or a failed connect — never on a 5xx or a dropped
-connection, since the call may already have run (and been billed); the control
-plane has no idempotency key. A stream follows the same rule before it opens;
-once events are flowing nothing is retried.
+exponential backoff + jitter (`maxRetries`, default 2). Other writes (`POST`/`PATCH`)
+retry only on 429 or a failed connect — never on a 5xx or a dropped connection,
+since the call may already have run.
+
+Chat calls are the exception: each `chat.create` / `chat.stream` sends one
+`Idempotency-Key` (a uuid4, or yours from `headers`) on every retry, so it retries
+like a read and is never billed twice. A retry of a call that already completed
+gets the stored response back (`Idempotent-Replayed: true`) or a `ConflictError`
+(409). A 409 `idempotency_key_in_flight` (the first call is still running) is retried
+after its `Retry-After`; `idempotency_key_completed` / `_reused` never are. The error
+carries the key as `idempotencyKey`. A key in `defaultHeaders` is ignored with a warning.
+A stream retries only before it opens; once events are flowing nothing is retried.
 
 > **Behaviour change in 1.1.0:** `POST`/`PATCH` are no longer retried on 5xx or connection loss
 > (they were in 1.0.x); only 429 and failed-to-connect are retried.
@@ -473,7 +490,7 @@ once events are flowing nothing is retried.
 new Forgebench({
   baseUrl: "https://api.forgebench.ai",  // default; omit for prod, or pass "http://localhost:8000" for local dev
   apiKey: "sk_...",        // or `token: "<control-plane JWT>"`
-  timeoutMs: 60_000,       // per-request timeout
+  timeoutMs: 60_000,       // response-header timeout per attempt
   maxRetries: 2,           // transient-failure retries
   defaultHeaders: {},      // merged into every request
   fetch: customFetch,      // override for tests / non-global-fetch runtimes
