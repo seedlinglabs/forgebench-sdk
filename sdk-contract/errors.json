@@ -1,0 +1,35 @@
+{
+ "_doc": "Wire error classification and retry policy. types gives the public class in Python, TypeScript and Java respectively. Retry-After specifies the bounded retry delay in seconds, or null for jittered backoff.",
+ "version": 1,
+ "status_cases": [
+  {"status": 400, "types": ["APIError", "BadRequestError", "ApiException"], "read_retry": false, "write_retry": false},
+  {"status": 401, "types": ["AuthenticationError", "AuthenticationError", "AuthenticationException"], "read_retry": false, "write_retry": false},
+  {"status": 402, "types": ["BudgetExceededError", "BudgetExceededError", "BudgetExceededException"], "read_retry": false, "write_retry": false},
+  {"status": 403, "types": ["PermissionDeniedError", "PermissionDeniedError", "PermissionDeniedException"], "read_retry": false, "write_retry": false},
+  {"status": 404, "types": ["NotFoundError", "NotFoundError", "NotFoundException"], "read_retry": false, "write_retry": false},
+  {"status": 409, "types": ["ConflictError", "ConflictError", "ConflictException"], "read_retry": false, "write_retry": false},
+  {"status": 422, "types": ["ValidationError", "UnprocessableEntityError", "ValidationException"], "read_retry": false, "write_retry": false},
+  {"status": 429, "types": ["RateLimitError", "RateLimitError", "RateLimitException"], "read_retry": true, "write_retry": true},
+  {"status": 500, "types": ["ServerError", "InternalServerError", "ServerException"], "read_retry": true, "write_retry": false},
+  {"status": 502, "types": ["ServerError", "InternalServerError", "ServerException"], "read_retry": true, "write_retry": false},
+  {"status": 503, "types": ["ServerError", "InternalServerError", "ServerException"], "read_retry": true, "write_retry": false},
+  {"status": 504, "types": ["ServerError", "InternalServerError", "ServerException"], "read_retry": true, "write_retry": false}
+ ],
+ "body_cases": [
+  {"id": "generic", "body": {"detail": "Access denied", "code": "forbidden"}, "code": "forbidden", "message": "Access denied"},
+  {"id": "nested", "body": {"detail": {"message": "Model blocked", "code": "model_not_allowed"}, "code": "outer"}, "code": "model_not_allowed", "message": "Model blocked"},
+  {"id": "nested-error-alias", "body": {"detail": {"message": "Model blocked", "error": "model_not_allowed"}}, "code": "model_not_allowed", "message": "Model blocked"},
+  {"id": "openai", "body": {"error": {"message": "Model blocked", "code": "model_not_allowed"}}, "code": "model_not_allowed", "message": "Model blocked"},
+  {"id": "openai-string", "body": {"error": "model_not_allowed"}, "code": "model_not_allowed", "message": "model_not_allowed"},
+  {"id": "plain-text", "body": "proxy failed", "code": null, "message": "proxy failed"},
+  {"id": "no-code", "body": {"detail": "Unavailable"}, "code": null, "message": "Unavailable"}
+ ],
+ "retry_after_cases": [
+  {"header": "0", "seconds": 0},
+  {"header": " 1.5 ", "seconds": 1.5},
+  {"header": "120", "seconds": 30},
+  {"header": "Wed, 21 Oct 2026 07:28:00 GMT", "seconds": null},
+  {"header": "-1", "seconds": null},
+  {"header": null, "seconds": null}
+ ]
+}

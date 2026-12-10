@@ -27,7 +27,7 @@
     },
     "test": {
       "executor": "nx:run-commands",
-      "inputs": ["default", "lockfile", "{workspaceRoot}/packages/sdk-contract/retry.json"],
+      "inputs": ["default", "lockfile", "{workspaceRoot}/packages/sdk-contract/*.json"],
       "outputs": [
         "{projectRoot}/dist"
       ],

@@ -12,7 +12,7 @@
       "cache": true,
       "inputs": [
         "default",
-        "{workspaceRoot}/packages/sdk-contract/retry.json",
+        "{workspaceRoot}/packages/sdk-contract/*.json",
         {
           "runtime": "java -version"
         },

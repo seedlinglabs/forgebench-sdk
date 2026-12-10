@@ -23,7 +23,7 @@
       },
       "inputs": [
         "code",
-        "{workspaceRoot}/packages/sdk-contract/retry.json",
+        "{workspaceRoot}/packages/sdk-contract/*.json",
         "{projectRoot}/pyproject.toml",
         {
           "runtime": "packages/sdk-py/.venv/bin/python --version"
