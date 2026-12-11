@@ -136,6 +136,15 @@ class ResourcesTest {
     }
 
     @Test
+    void pinUsesDedicatedRouteAndRetainsVersionReceipt() throws Exception {
+        server.on("/v1/runs/pinned", MockServer.json(202, "{\"id\":\"r1\",\"deployment_version_id\":\"v1\"}"));
+        Run run = client().runs().createPinned("d1", "v1", Map.of("prompt", "hello"));
+        assertEquals("v1", run.getDeploymentVersionId());
+        assertEquals("d1", lastBody().get("deployment_id").asText());
+        assertEquals("v1", lastBody().get("deployment_version_id").asText());
+    }
+
+    @Test
     void waitForTimesOut() {
         server.on("/v1/runs/r2", MockServer.json(200, "{\"id\":\"r2\",\"status\":\"running\",\"model\":\"m\"}"));
         ForgebenchException e = assertThrows(ForgebenchException.class,

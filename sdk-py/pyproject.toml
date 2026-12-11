@@ -33,6 +33,13 @@ Documentation = "https://forgebench.ai/docs/sdk-python"
 Source = "https://github.com/seedlinglabs/forgebench-sdk"
 
 [project.optional-dependencies]
+# OTel 1.38 is the last qualified line here retaining SDK Python 3.9 support.
+# Exporter wire compatibility with the API's existing proto 1.42.1 is tested.
+otel-content-free = [
+    "opentelemetry-sdk==1.38.0",
+    "opentelemetry-exporter-otlp-proto-http==1.38.0",
+]
+
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",

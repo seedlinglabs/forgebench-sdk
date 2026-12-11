@@ -215,6 +215,8 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 
 export interface CreateRunRequest {
   agent_id?: string | null;
+  deployment_id?: string | null;
+  deployment_version_id?: string | null;
   model?: string;
   input?: Record<string, unknown>;
 }
@@ -222,6 +224,7 @@ export interface CreateRunRequest {
 export interface RunInfo {
   id: string;
   agent_id: string | null;
+  deployment_version_id?: string | null;
   status: string;
   model: string;
   input: Record<string, unknown>;
@@ -269,6 +272,7 @@ export type DeploymentStatus = "active" | "paused" | "archived";
 export interface CreateDeploymentRequest {
   agent_id: string;
   name: string;
+  allow_historical_versions?: boolean;
   config?: Record<string, unknown>;
 }
 
@@ -276,6 +280,7 @@ export interface DeploymentInfo {
   id: string;
   agent_id: string;
   name: string;
+  allow_historical_versions?: boolean;
   status: string;
   config: Record<string, unknown>;
   created_at: string;

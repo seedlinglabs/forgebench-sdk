@@ -59,6 +59,7 @@ from .types import (
     WhoAmI,
     message_parts,
 )
+from .frameworks import AgentConnection
 from .version import __version__
 
 __all__ = [
@@ -71,6 +72,7 @@ __all__ = [
     "WebhookVerificationError",
     "verify_webhook",
     "__version__",
+    "AgentConnection",
     # clients
     "Forgebench",
     "AsyncForgebench",

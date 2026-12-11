@@ -4,7 +4,7 @@ Official Python client for the **Forgebench** control plane. A thin,
 dependency-light wrapper (only [`httpx`](https://www.python-httpx.org/)) over the
 api-key (`sk_...`) surface — Forgebench's permanent programmatic path.
 
-Every call rides the **governed chokepoint**: the request is authenticated,
+Model calls use the **governed chokepoint**: the request is authenticated,
 tenant-isolated via Postgres Row-Level Security, **budget-gated before any
 provider call** (an over-budget request returns HTTP `402` *before* tokens are
 spent), then metered and written to a per-tenant hash-chained audit log. The SDK
@@ -91,8 +91,8 @@ print(stream.trace_id, stream.call_id)  # set once the response starts
 
 Mark the steps you want to see and every run becomes one nested trace — the
 agent, its functions and tools, and each model call (with tokens and cost)
-under the step that made it. Steps are sent in the background with the same
-API key; no other keys or setup. The SDK only writes traces — read them in the
+under the step that made it. These SDK observations are sent in the background with the runtime
+API key. The separate content-free OTel exporter below requires a telemetry key. The SDK only writes traces — read them in the
 console.
 
 ```python
@@ -557,3 +557,89 @@ pytest          # offline unit tests (HTTP mocked with respx)
 
 Apache-2.0 — permissive, passes the Forgebench dependency license gate. The sole
 runtime dependency, `httpx`, is BSD-3-Clause.
+
+### CrewAI and LangGraph agents
+
+In SDK 1.4.0 and later, use `forgebench.frameworks.AgentConnection` to configure
+one model client per
+agent with that agent's credential and explicit conversation/run identity.
+It accepts the gateway root or `/v1` and avoids process-wide environment changes.
+See [first onboarding and coverage](FRAMEWORKS.md) and the
+[runnable two-agent example](examples/framework_agents.py). Framework packages
+are optional; install `langgraph langchain-openai` or `crewai[litellm]` separately.
+
+If your installed release does not include `AgentConnection`, use the
+[framework-native setup](https://forgebench.ai/docs/frameworks) instead.
+
+## Content-free external telemetry
+
+This optional adapter projects spans before transmission. It replaces names,
+resources and scope metadata, removes events, links, status descriptions and
+arbitrary attributes, and keeps structural IDs, timing, kind and status. It keeps
+only the allowed `operation.kind` and `transport` attributes plus its schema
+marker on the wire. The ingest API discards all attributes before storage.
+Do not encode secrets or customer data in trace IDs or span IDs.
+
+Install from the SDK source containing `otel-content-free` in `pyproject.toml`.
+The current source is SDK 1.4.0 with OTel 1.38.0 pinned in this extra. From this
+package directory:
+
+```bash
+python -m pip install '.[otel-content-free]'
+```
+
+The base SDK needs only httpx. Installing it without this extra does not install
+OTel. Use the [telemetry setup](https://forgebench.ai/docs/integrate/agents#send-content-free-telemetry)
+to create a telemetry-only key on your existing Agent. Keep its normal runtime
+key. Copy **Exporter endpoint** from the Console's Agent **Connect → Telemetry**
+section into `FORGEBENCH_TELEMETRY_ENDPOINT`, including the full
+`/v1/external-telemetry/traces` path. Set `FORGEBENCH_TELEMETRY_KEY` to the
+separate exporter secret. Telemetry and external connection metadata use the
+control plane; keep `FORGEBENCH_BASE_URL` on your model/MCP runtime gateway,
+which may use a dedicated data plane. Your runtime owns all execution.
+
+```python
+import os
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.exporter.otlp.proto.http import Compression
+from forgebench.tracing.otel_content_free import ContentFreeExporter
+
+exporter = ContentFreeExporter(OTLPSpanExporter(
+    endpoint=os.environ["FORGEBENCH_TELEMETRY_ENDPOINT"],
+    headers={"Authorization": "Bearer " + os.environ["FORGEBENCH_TELEMETRY_KEY"]},
+    compression=Compression.NoCompression,
+    timeout=10,
+))
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(exporter, max_export_batch_size=64))
+tracer = provider.get_tracer("customer-runtime")
+try:
+    with tracer.start_as_current_span("agent-step") as span:
+        span.set_attribute("operation.kind", "agent")
+        trace_id = format(span.get_span_context().trace_id, "032x")
+        # Run your own agent code here. Do not add secrets to span metadata.
+    provider.force_flush()
+finally:
+    provider.shutdown()
+```
+
+The API accepts uncompressed OTLP HTTP protobuf, up to 64 KiB and 128 spans per
+request. Keep batches small enough for both limits. `trace_id` is the 32-character
+lowercase hex ID used to query `/v1/external-telemetry/receipts` with an authorized
+trace-reader credential. The exporter key cannot read receipts, call models,
+route MCP tools, submit connection reports or manage keys.
+
+A successful export means structural telemetry was accepted, not that your code
+or a remote mutation succeeded. Receipts expire after seven days. Agent or tenant
+erasure removes these operational records, while billing and audit have separate
+retention. The adapter provides standard OTel export, without automatic instrumentation for each agent framework.
+
+Rotate with `POST /v1/keys/{id}/rotate`, using a permitted management credential.
+Rotation returns a new secret for the same key ID and invalidates the old secret
+immediately, without changing the runtime key. Update the exporter secret and
+recreate this exporter or restart its process. Its constructor captures the
+header value and does not reload environment variables. Revoke with
+`POST /v1/keys/{id}/revoke`. Agent-wide revocation or retirement invalidates both
+purposes, and restoration does not reactivate old keys.

@@ -34,6 +34,13 @@ public final class Runs {
         return t.convert(t.request("POST", "/v1/runs", body, null, null), Run.class);
     }
 
+    /** Create a run against exactly one published agent release. */
+    public Run createPinned(String deploymentId, String versionId, Map<String, ?> input) {
+        Map<String, ?> body = Map.of("deployment_id", deploymentId, "deployment_version_id", versionId,
+                "input", input == null ? Map.of() : input);
+        return t.convert(t.request("POST", "/v1/runs/pinned", body, null, null), Run.class);
+    }
+
     public Run get(String runId) {
         return t.convert(t.request("GET", "/v1/runs/" + runId, null, null, null), Run.class);
     }

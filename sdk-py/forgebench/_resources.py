@@ -1037,13 +1037,23 @@ class Runs:
         self,
         *,
         agent_id: Optional[str] = None,
+        deployment_id: Optional[str] = None,
+        deployment_version_id: Optional[str] = None,
         model: str = "mock-gpt",
         input: Optional[Dict[str, Any]] = None,
     ) -> Run:
         body: Dict[str, Any] = {"model": model, "input": input or {}}
         if agent_id is not None:
             body["agent_id"] = agent_id
-        data = self._t.request("POST", "/v1/runs", json_body=body)
+        if deployment_id is not None:
+            body["deployment_id"] = deployment_id
+        path = "/v1/runs"
+        if deployment_version_id is not None:
+            if deployment_id is None:
+                raise ValueError("deployment_version_id requires deployment_id")
+            body["deployment_version_id"] = deployment_version_id
+            path = "/v1/runs/pinned"
+        data = self._t.request("POST", path, json_body=body)
         return Run.from_dict(data)
 
     def get(self, run_id: str) -> Run:
