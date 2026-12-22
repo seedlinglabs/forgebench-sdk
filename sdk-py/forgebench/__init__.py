@@ -30,6 +30,9 @@ from ._exceptions import (
     BudgetExceededError,
     TokenCapExceededError,
     ConflictError,
+    BaseURLRequiredError,
+    ControlURLRequiredError,
+    FeatureNotOnDataPlaneError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
@@ -38,6 +41,7 @@ from ._exceptions import (
     ForgebenchConnectionError,
     ForgebenchError,
     ValidationError,
+    WorkspaceOnDataPlaneError,
 )
 from .types import (
     Agent,
@@ -117,6 +121,10 @@ __all__ = [
     "APIError",
     "AuthenticationError",
     "PermissionDeniedError",
+    "WorkspaceOnDataPlaneError",
+    "BaseURLRequiredError",
+    "ControlURLRequiredError",
+    "FeatureNotOnDataPlaneError",
     "NotFoundError",
     "BudgetExceededError",
     "TokenCapExceededError",

@@ -12,6 +12,7 @@ import ai.forgebench.errors.PermissionDeniedException;
 import ai.forgebench.errors.RateLimitException;
 import ai.forgebench.errors.ServerException;
 import ai.forgebench.errors.ValidationException;
+import ai.forgebench.errors.WorkspaceOnDataPlaneException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -44,6 +45,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 
 /**
@@ -94,31 +96,42 @@ final class Transport {
     // Headroom over a long poll's server-side wait for the round trip itself.
     private static final Duration LONG_POLL_SLACK = Duration.ofSeconds(15);
 
-    private final String baseUrl;
+    private final Addresses addresses;
     private final Duration timeout;
     private final Duration streamTimeout;
     private final int maxRetries;
     private final Map<String, String> headers;
     private final HttpClient client;
 
+    /** A transport with one address. */
     Transport(String apiKey, String baseUrl, Duration timeout, Duration streamTimeout, int maxRetries,
               Map<String, String> defaultHeaders, HttpClient httpClient) {
-        // A single trailing slash so paths join onto it as a directory.
-        this.baseUrl = baseUrl.replaceAll("/+$", "") + "/";
+        this(apiKey, baseUrl, null, timeout, streamTimeout, maxRetries, defaultHeaders, httpClient);
+    }
+
+    Transport(String apiKey, String baseUrl, String controlUrl, Duration timeout, Duration streamTimeout,
+              int maxRetries, Map<String, String> defaultHeaders, HttpClient httpClient) {
         this.timeout = timeout;
         this.streamTimeout = streamTimeout;
         this.maxRetries = Math.max(0, maxRetries);
         this.headers = buildHeaders(apiKey, defaultHeaders);
-        this.client = httpClient != null ? httpClient : HttpClient.newBuilder()
+        this.client = httpClient != null ? httpClient : newClient(timeout);
+        this.addresses = new Addresses(baseUrl, controlUrl, client, headers);
+    }
+
+    private static HttpClient newClient(Duration timeout) {
+        HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(timeout)
                 // HTTP/1.1 like the Python SDK: no h2c upgrade dance against a
                 // plaintext local stack.
-                .version(HttpClient.Version.HTTP_1_1)
-                .build();
+                .version(HttpClient.Version.HTTP_1_1);
+        SSLContext trust = Trust.context(System.getenv(Trust.CA_BUNDLE_ENV));
+        if (trust != null) builder.sslContext(trust);
+        return builder.build();
     }
 
     String baseUrl() {
-        return baseUrl;
+        return addresses.baseUrl();
     }
 
     private static Map<String, String> buildHeaders(String apiKey, Map<String, String> extra) {
@@ -398,7 +411,7 @@ final class Transport {
     }
 
     private String fullUrl(String path, Map<String, ?> params) {
-        StringBuilder url = new StringBuilder(baseUrl).append(path.replaceAll("^/+", ""));
+        StringBuilder url = new StringBuilder(addresses.resolve(path));
         if (params != null) {
             char sep = '?';
             for (Map.Entry<String, ?> e : params.entrySet()) {
@@ -601,7 +614,11 @@ final class Transport {
                     return new TokenCapExceededException(message, status, code, body, requestId);
                 }
                 return new BudgetExceededException(message, status, code, body, requestId);
-            case 403: return new PermissionDeniedException(message, status, code, body, requestId);
+            case 403:
+                if ("workspace_on_data_plane".equals(code)) {
+                    return new WorkspaceOnDataPlaneException(message, status, code, body, requestId);
+                }
+                return new PermissionDeniedException(message, status, code, body, requestId);
             case 404: return new NotFoundException(message, status, code, body, requestId);
             case 409: return new ConflictException(message, status, code, body, requestId);
             case 422: return new ValidationException(message, status, code, body, requestId);

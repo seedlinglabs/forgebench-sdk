@@ -48,10 +48,13 @@ import httpx
 
 from ._client import _resolve_api_key, _resolve_base_url
 from ._exceptions import ForgebenchError
+from ._planes import Addresses, resolve_control_url
+from ._trust import ssl_context
 
 log = logging.getLogger(__name__)
 
 SKILLS_HEADER = "X-Forgebench-Skills"
+_MANIFEST_PATH = "/v1/skills/agent-manifest"
 SIGNATURE_HEADER = "X-Forgebench-Signature"
 _MARKER = ".forgebench-skill"
 _MANDATORY_HEADER = (
@@ -135,12 +138,13 @@ class _HookCore:
         *,
         api_key: Optional[str],
         base_url: Optional[str],
+        control_url: Optional[str],
         agent_id: Optional[str],
         refresh_seconds: float,
         clock: Callable[[], float],
     ) -> None:
         self._api_key = _resolve_api_key(api_key)
-        self._base_url = _resolve_base_url(base_url).rstrip("/")
+        self._addresses = Addresses(_resolve_base_url(base_url), resolve_control_url(control_url))
         self._agent_id = agent_id
         self._refresh = refresh_seconds
         self._clock = clock
@@ -151,12 +155,12 @@ class _HookCore:
         fresh = self._checked_at is not None and self._clock() - self._checked_at < self._refresh
         return self._manifest if self._manifest is not None and fresh and not force else None
 
-    def _request(self) -> Tuple[str, Dict[str, str], Optional[Dict[str, str]]]:
+    def _request(self) -> Tuple[Dict[str, str], Optional[Dict[str, str]]]:
         headers = {"Authorization": f"Bearer {self._api_key}"} if self._api_key else {}
         if self._manifest is not None:
             headers["If-None-Match"] = self._manifest.etag
         params = {"agent_id": self._agent_id} if self._agent_id else None
-        return f"{self._base_url}/v1/skills/agent-manifest", headers, params
+        return headers, params
 
     def _accept(self, r: httpx.Response) -> SkillManifest:
         if r.status_code == 304 and self._manifest is not None:
@@ -200,21 +204,23 @@ class SkillsHook(_HookCore):
         *,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
+        control_url: Optional[str] = None,
         agent_id: Optional[str] = None,
         refresh_seconds: float = 60.0,
         http_client: Optional[httpx.Client] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        super().__init__(api_key=api_key, base_url=base_url, agent_id=agent_id,
+        super().__init__(api_key=api_key, base_url=base_url, control_url=control_url, agent_id=agent_id,
                          refresh_seconds=refresh_seconds, clock=clock)
-        self._http = http_client or httpx.Client(timeout=10.0)
+        self._http = http_client or httpx.Client(timeout=10.0, verify=ssl_context())
 
     def manifest(self, *, force: bool = False) -> SkillManifest:
         """The current manifest, re-checked with the server when stale."""
         cached = self._cached(force)
         if cached is not None:
             return cached
-        url, headers, params = self._request()
+        url = self._addresses.resolve(self._http, _MANIFEST_PATH)
+        headers, params = self._request()
         try:
             r = self._http.get(url, headers=headers, params=params)
         except httpx.HTTPError as exc:
@@ -271,20 +277,22 @@ class AsyncSkillsHook(_HookCore):
         *,
         api_key: Optional[str] = None,
         base_url: Optional[str] = None,
+        control_url: Optional[str] = None,
         agent_id: Optional[str] = None,
         refresh_seconds: float = 60.0,
         http_client: Optional[httpx.AsyncClient] = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        super().__init__(api_key=api_key, base_url=base_url, agent_id=agent_id,
+        super().__init__(api_key=api_key, base_url=base_url, control_url=control_url, agent_id=agent_id,
                          refresh_seconds=refresh_seconds, clock=clock)
-        self._http = http_client or httpx.AsyncClient(timeout=10.0)
+        self._http = http_client or httpx.AsyncClient(timeout=10.0, verify=ssl_context())
 
     async def manifest(self, *, force: bool = False) -> SkillManifest:
         cached = self._cached(force)
         if cached is not None:
             return cached
-        url, headers, params = self._request()
+        url = await self._addresses.aresolve(self._http, _MANIFEST_PATH)
+        headers, params = self._request()
         try:
             r = await self._http.get(url, headers=headers, params=params)
         except httpx.HTTPError as exc:

@@ -15,6 +15,10 @@ The ``api_key`` defaults to the ``FORGEBENCH_API_KEY`` environment variable and
 plane at https://api.forgebench.ai), so scripts need no arguments in
 production and only ``base_url="http://localhost:8000"`` for local dev.
 
+A workspace with its own data plane has two addresses: ``base_url`` is the plane
+(model calls, tools, traces) and ``control_url`` (``FORGEBENCH_CONTROL_URL``) the
+control plane, for the methods only it serves.
+
 Both clients also carry the tracing API (:mod:`forgebench.tracing`): steps are
 recorded with this client's key and sent in the background.
 """
@@ -50,6 +54,7 @@ from ._transport import (
     AsyncTransport,
     SyncTransport,
 )
+from ._planes import require_base_url, resolve_control_url
 from .tracing import Observation, ObservationType, TracingConfig
 from .tracing._tracer import BATCH_PATH, Tracer, current_observation, register_default_tracer
 
@@ -206,6 +211,7 @@ class Forgebench(_Tracing):
         api_key: Optional[str] = None,
         *,
         base_url: Optional[str] = None,
+        control_url: Optional[str] = None,
         default_model: str = "mock-gpt",
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
@@ -214,6 +220,7 @@ class Forgebench(_Tracing):
         tracing: Optional[TracingConfig] = None,
     ) -> None:
         api_key = _resolve_api_key(api_key)
+        require_base_url(base_url, control_url)
         base_url = _resolve_base_url(base_url)
         self._transport = SyncTransport(
             api_key=api_key,
@@ -222,6 +229,7 @@ class Forgebench(_Tracing):
             max_retries=max_retries,
             default_headers=default_headers,
             http_client=http_client,
+            control_url=resolve_control_url(control_url),
         )
         self._tracer = _make_tracer(tracing, api_key=api_key, base_url=base_url, default_headers=default_headers)
         self.chat = Chat(self._transport, self._tracer, default_model=default_model)
@@ -279,6 +287,7 @@ class AsyncForgebench(_Tracing):
         api_key: Optional[str] = None,
         *,
         base_url: Optional[str] = None,
+        control_url: Optional[str] = None,
         default_model: str = "mock-gpt",
         timeout: float = DEFAULT_TIMEOUT,
         max_retries: int = DEFAULT_MAX_RETRIES,
@@ -287,6 +296,7 @@ class AsyncForgebench(_Tracing):
         tracing: Optional[TracingConfig] = None,
     ) -> None:
         api_key = _resolve_api_key(api_key)
+        require_base_url(base_url, control_url)
         base_url = _resolve_base_url(base_url)
         self._transport = AsyncTransport(
             api_key=api_key,
@@ -295,6 +305,7 @@ class AsyncForgebench(_Tracing):
             max_retries=max_retries,
             default_headers=default_headers,
             http_client=http_client,
+            control_url=resolve_control_url(control_url),
         )
         self._tracer = _make_tracer(tracing, api_key=api_key, base_url=base_url, default_headers=default_headers)
         self.chat = AsyncChat(self._transport, self._tracer, default_model=default_model)

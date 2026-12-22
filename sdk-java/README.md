@@ -28,12 +28,12 @@ Not published to Maven Central — install from the public SDK repo through
 <dependency>
   <groupId>com.github.seedlinglabs</groupId>
   <artifactId>forgebench-sdk</artifactId>
-  <version>java-v1.3.0</version>
+  <version>java-v1.5.0</version>
 </dependency>
 ```
 
 Gradle: `maven { url 'https://jitpack.io' }` and
-`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.3.0'`. Pick the
+`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.5.0'`. Pick the
 version from [Releases](https://github.com/seedlinglabs/forgebench-sdk/releases)
 (`java-vX.Y.Z`).
 
@@ -399,7 +399,7 @@ Every non-2xx response is a typed, unchecked exception (all extend
 |---|---|
 | 401 | `AuthenticationException` |
 | 402 | `BudgetExceededException` — budget gate fired, nothing spent (`TokenCapExceededException`, a subclass, when a token cap fired: `getLevel()`, `getPeriod()`, `getUsedTokens()`, `getLimitTokens()`) |
-| 403 | `PermissionDeniedException` |
+| 403 | `PermissionDeniedException` (`WorkspaceOnDataPlaneException` when the code is `workspace_on_data_plane`) |
 | 404 | `NotFoundException` |
 | 409 | `ConflictException` |
 | 422 | `ValidationException` |
@@ -436,6 +436,35 @@ Forgebench.builder()
     .httpClient(myHttpClient)   // proxy, SSL context, executor
     .build();
 ```
+
+## Workspaces with a data plane (1.5.0)
+
+If your workspace runs its own data plane, the app has two addresses:
+
+```java
+Forgebench.builder()
+    .baseUrl("https://forgebench.internal.example.com")  // your data plane, or $FORGEBENCH_BASE_URL
+    .controlUrl("https://api.forgebench.ai")             // the control plane, or $FORGEBENCH_CONTROL_URL
+    .build();
+```
+
+- **To `baseUrl`:** chat, audio, agent tools, tracing and `whoami`. Your prompts and traces go there.
+- **To `controlUrl`:** `agents()` (apart from runs and tasks below), `workflows()`, `environments()`,
+  `voice()` administration and `meteringSummary`.
+- **Not available on your own deployment yet:** `runs()`, `agents().run` and `runStream`, and agent tasks
+  (`call`/`task`/`cancel`/`nextTask`/`reply`/`serve`) throw `FeatureNotOnDataPlaneException`.
+
+A control address needs a base address too: `controlUrl` without `baseUrl` is refused, and only
+`FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
+even when the `baseUrl` you pass is not a data plane, so unset it for local use.
+
+The key is sent only to these two addresses. Without `controlUrl`, a control-plane method throws
+`ControlUrlRequiredException` and is not sent. To tell, the SDK asks an `https` `baseUrl` other than
+`api.forgebench.ai` for its `/health` once per client, without the key, before the first such method. If you have
+no data plane, you don't need `controlUrl`.
+
+A control plane that refuses a call for a workspace with a data plane throws `WorkspaceOnDataPlaneException`;
+`getDataPlaneOrigin()` names the address to use as `baseUrl`. The SDK does not resend the call there.
 
 ## Example and tests
 

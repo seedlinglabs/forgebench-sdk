@@ -79,6 +79,36 @@ class PermissionDeniedError(APIError):
     """403 — authenticated but lacking the required role/scope."""
 
 
+class WorkspaceOnDataPlaneError(PermissionDeniedError):
+    """403 ``workspace_on_data_plane``: the control plane refused data for a workspace with its own data plane.
+
+    Point ``base_url`` at :attr:`data_plane_origin`. The SDK never resends the call there itself.
+    """
+
+    @property
+    def data_plane_origin(self) -> Optional[str]:
+        """The data plane's address, or None if the control plane has none to give."""
+        body = self.body if isinstance(self.body, dict) else {}
+        for where in (body.get("detail"), body.get("error"), body):
+            if isinstance(where, dict) and isinstance(where.get("data_plane_origin"), str):
+                return where["data_plane_origin"]
+        return None
+
+
+class BaseURLRequiredError(ForgebenchError):
+    """``control_url`` was given without ``base_url``, so model calls would go to the hosted default."""
+
+
+class ControlURLRequiredError(ForgebenchError):
+    """A control-plane method was called on a data plane without ``control_url``. The call was not sent."""
+
+
+class FeatureNotOnDataPlaneError(ForgebenchError):
+    """A method (agent runs, agent tasks) that a workspace with a data plane does not have. The call was not sent."""
+
+    code = "feature_not_on_data_plane"
+
+
 class NotFoundError(APIError):
     """404 — the resource does not exist (or is not visible to this tenant)."""
 
@@ -207,6 +237,8 @@ def raise_for_response(response: httpx.Response) -> None:
     exc_cls = _STATUS_TO_EXC.get(status)
     if status == 402 and code == "token_cap_exceeded":
         exc_cls = TokenCapExceededError
+    if status == 403 and code == "workspace_on_data_plane":
+        exc_cls = WorkspaceOnDataPlaneError
     if exc_cls is None:
         exc_cls = ServerError if status >= 500 else APIError
 

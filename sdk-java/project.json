@@ -13,6 +13,7 @@
       "inputs": [
         "default",
         "{workspaceRoot}/packages/sdk-contract/*.json",
+        "{workspaceRoot}/packages/route-contract/routes.json",
         {
           "runtime": "java -version"
         },

@@ -13,20 +13,25 @@
  */
 
 import {
+  ForgebenchAPIError,
   ForgebenchConnectionError,
   ForgebenchError,
   ForgebenchStreamError,
   ForgebenchTimeoutError,
   errorFromResponse,
 } from "./errors.js";
+import { Addresses } from "./planes.js";
+import { installTrust } from "./trust.js";
 import type { ErrorBody } from "./types.js";
 import { VERSION } from "./version.js";
 
 type FetchLike = typeof fetch;
 
 export interface TransportOptions {
-  /** Control-plane base URL (default https://api.forgebench.ai). Trailing slash trimmed. */
+  /** Where the app talks: the control plane, or the data plane (default https://api.forgebench.ai). */
   baseUrl?: string;
+  /** The control plane, for an app whose `baseUrl` is a data plane. */
+  controlUrl?: string;
   /** Bearer token: an API key (`sk_...`) or a control-plane session JWT. */
   token?: string;
   /** Timeout per attempt until response headers arrive (ms, default 60000). */
@@ -170,7 +175,7 @@ export const DEFAULT_BASE_URL = "https://api.forgebench.ai";
 export const DEFAULT_MAX_RETRIES = 2;
 
 export class Transport {
-  private readonly baseUrl: string;
+  private readonly addresses: Addresses;
   private readonly token?: string;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -178,7 +183,6 @@ export class Transport {
   private readonly fetchImpl: FetchLike;
 
   constructor(opts: TransportOptions) {
-    this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.token = opts.token;
     this.timeoutMs = opts.timeoutMs ?? 60_000;
     this.maxRetries = opts.maxRetries ?? DEFAULT_MAX_RETRIES;
@@ -189,11 +193,13 @@ export class Transport {
         "Forgebench: global fetch is not available. Use Node >=18, or pass a `fetch` implementation.",
       );
     }
+    if (!opts.fetch) installTrust();
     this.fetchImpl = f.bind(globalThis);
+    this.addresses = new Addresses(opts.baseUrl ?? DEFAULT_BASE_URL, opts.controlUrl, this.fetchImpl, this.defaultHeaders);
   }
 
-  private buildUrl(path: string, query?: RequestOptions["query"]): string {
-    const url = new URL(this.baseUrl + (path.startsWith("/") ? path : `/${path}`));
+  private buildUrl(address: string, query?: RequestOptions["query"]): string {
+    const url = new URL(address);
     if (query) {
       for (const [k, v] of Object.entries(query)) {
         if (v === undefined || v === null) continue;
@@ -230,7 +236,7 @@ export class Transport {
     }
     const timer = setTimeout(() => controller.abort(new Error("timeout")), timeoutMs);
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      return await this.fetchImpl(url, { ...init, redirect: "manual", signal: controller.signal });
     } catch (err) {
       if (controller.signal.aborted && !callerSignal?.aborted) {
         throw new ForgebenchTimeoutError(`Request timed out after ${timeoutMs}ms`, err);
@@ -279,7 +285,7 @@ export class Transport {
 
   private async send(path: string, opts: RequestOptions, streaming: boolean): Promise<Response> {
     const method = opts.method ?? (opts.body !== undefined || opts.form !== undefined ? "POST" : "GET");
-    const url = this.buildUrl(path, opts.query);
+    const url = this.buildUrl(await this.addresses.resolve(path), opts.query);
     const hasJson = opts.body !== undefined && opts.body !== null;
     const headers = this.headers(opts.headers, hasJson);
     if (streaming) headers.set("Accept", "text/event-stream");
@@ -340,6 +346,12 @@ export class Transport {
   private async toApiError(res: Response) {
     const requestId =
       res.headers.get("x-request-id") ?? res.headers.get("x-correlation-id") ?? null;
+    // Never followed: it would re-send the body and custom headers elsewhere. Some runtimes hide it as status 0.
+    if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+      return new ForgebenchAPIError(res.status, `HTTP ${res.status}: redirect not followed; check baseUrl and controlUrl`, {
+        requestId,
+      });
+    }
     const raw = await res.text().catch(() => "");
     let body: ErrorBody | string | null = raw || null;
     if (raw) {

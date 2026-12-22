@@ -76,6 +76,29 @@ export class BadRequestError extends ForgebenchAPIError {}
 export class AuthenticationError extends ForgebenchAPIError {}
 /** 403. Authenticated but lacks the required role/scope (RBAC). */
 export class PermissionDeniedError extends ForgebenchAPIError {}
+/**
+ * 403 `workspace_on_data_plane`: the control plane refused data for a workspace with its own data plane. Point
+ * `baseUrl` at {@link dataPlaneOrigin}; the SDK never resends the call there itself.
+ */
+export class WorkspaceOnDataPlaneError extends PermissionDeniedError {
+  /** The data plane's address, or null if the control plane has none to give. */
+  get dataPlaneOrigin(): string | null {
+    const body = (this.body && typeof this.body === "object" ? this.body : {}) as Record<string, unknown>;
+    for (const where of [body.detail, body.error, body]) {
+      const origin = (where as { data_plane_origin?: unknown } | null | undefined)?.data_plane_origin;
+      if (typeof origin === "string") return origin;
+    }
+    return null;
+  }
+}
+/** `controlUrl` was given without `baseUrl`, so model calls would go to the hosted default. */
+export class BaseUrlRequiredError extends ForgebenchError {}
+/** A control-plane method was called on a data plane without `controlUrl`. The call was not sent. */
+export class ControlUrlRequiredError extends ForgebenchError {}
+/** A method (agent runs, agent tasks) that a workspace with a data plane does not have. The call was not sent. */
+export class FeatureNotOnDataPlaneError extends ForgebenchError {
+  readonly code = "feature_not_on_data_plane";
+}
 /** 404. */
 export class NotFoundError extends ForgebenchAPIError {}
 /** 409. */
@@ -181,7 +204,9 @@ export function errorFromResponse(
         ? new TokenCapExceededError(status, message, opts)
         : new BudgetExceededError(status, message, opts);
     case 403:
-      return new PermissionDeniedError(status, message, opts);
+      return code === "workspace_on_data_plane"
+        ? new WorkspaceOnDataPlaneError(status, message, opts)
+        : new PermissionDeniedError(status, message, opts);
     case 404:
       return new NotFoundError(status, message, opts);
     case 409:

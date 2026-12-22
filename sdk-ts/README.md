@@ -78,11 +78,46 @@ Both map to `Authorization: Bearer <credential>` and resolve to the same Princip
 ```ts
 import { Forgebench } from "@seedlinglabs/forgebench-sdk";
 
-// baseUrl defaults to https://api.forgebench.ai; pass "http://localhost:8000" for local dev.
-const forgebench = new Forgebench({
-  apiKey: process.env.FORGEBENCH_API_KEY!, // sk_... from the console or `keys.create(...)`
+// apiKey defaults to $FORGEBENCH_API_KEY and baseUrl to $FORGEBENCH_BASE_URL (then https://api.forgebench.ai);
+// pass "http://localhost:8000" for local dev.
+const forgebench = new Forgebench();
+```
+
+Since 1.5.0 the client reads `FORGEBENCH_API_KEY`, `FORGEBENCH_BASE_URL` and `FORGEBENCH_CONTROL_URL` from
+`process.env`, as the Python and Java SDKs do; an option you pass wins, and a `token` is never replaced by the
+environment key. Before 1.5.0 they were ignored, so check that an app with `FORGEBENCH_BASE_URL` set means it.
+
+## Workspaces with a data plane (1.5.0)
+
+If your workspace runs its own data plane, the app has two addresses:
+
+```ts
+new Forgebench({
+  baseUrl: "https://forgebench.internal.example.com", // your data plane, or $FORGEBENCH_BASE_URL
+  controlUrl: "https://api.forgebench.ai",            // the control plane, or $FORGEBENCH_CONTROL_URL
 });
 ```
+
+`SkillsHook` takes the same two.
+
+- **To `baseUrl`:** chat, audio, agent tools, tracing, `whoami` and `health`. Your prompts and traces go there.
+- **To `controlUrl`:** `agents.*` (apart from runs and tasks below), `keys`, `deployments`, `audit`,
+  `metering`, `workflows`, `environments`, `skills` and `SkillsHook`, and `voice` administration.
+- **Not available on your own deployment yet:** `runs.*`, `agents.run` and agent tasks
+  (`agents.call`/`getTask`/`cancelTask`/`nextTask`/`reply`/`serve`) throw `FeatureNotOnDataPlaneError`.
+
+A control address needs a base address too: `controlUrl` without `baseUrl` is refused, and only
+`FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
+even when the `baseUrl` you pass is not a data plane, so unset it for local use.
+
+The key is sent only to these two addresses. Without `controlUrl`, a control-plane method throws
+`ControlUrlRequiredError` and is not sent. To tell, the SDK asks an `https` `baseUrl` other than
+`api.forgebench.ai` for its `/health` once per client, without the key, before the first such method. If you have
+no data plane, you don't need `controlUrl`.
+
+A control plane that refuses a call for a workspace with a data plane throws `WorkspaceOnDataPlaneError` (403, a
+`PermissionDeniedError`); `dataPlaneOrigin` names the address to use as `baseUrl`. The SDK does not resend the
+call there.
 
 ## Chat (the governed chokepoint)
 
@@ -459,7 +494,7 @@ All non-2xx responses map to a specific subclass of `ForgebenchAPIError`
 | 400  | `BadRequestError` |
 | 401  | `AuthenticationError` |
 | 402  | `BudgetExceededError` (`TokenCapExceededError` when `code` is `token_cap_exceeded`) |
-| 403  | `PermissionDeniedError` (RBAC) |
+| 403  | `PermissionDeniedError` (RBAC; `WorkspaceOnDataPlaneError` when `code` is `workspace_on_data_plane`) |
 | 404  | `NotFoundError` |
 | 409  | `ConflictError` |
 | 422  | `UnprocessableEntityError` |
@@ -489,6 +524,7 @@ A stream retries only before it opens; once events are flowing nothing is retrie
 ```ts
 new Forgebench({
   baseUrl: "https://api.forgebench.ai",  // default; omit for prod, or pass "http://localhost:8000" for local dev
+  controlUrl: undefined,   // only for a workspace with a data plane (see above)
   apiKey: "sk_...",        // or `token: "<control-plane JWT>"`
   timeoutMs: 60_000,       // response-header timeout per attempt
   maxRetries: 2,           // transient-failure retries

@@ -24,6 +24,7 @@
       "inputs": [
         "code",
         "{workspaceRoot}/packages/sdk-contract/*.json",
+        "{workspaceRoot}/packages/route-contract/routes.json",
         "{projectRoot}/pyproject.toml",
         {
           "runtime": "packages/sdk-py/.venv/bin/python --version"

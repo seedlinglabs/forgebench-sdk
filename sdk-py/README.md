@@ -511,7 +511,8 @@ Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
 `Forgebench(...)` / `AsyncForgebench(...)` accept:
 
 - `api_key` — bearer `sk_...` key (default: `$FORGEBENCH_API_KEY`).
-- `base_url` — control-plane URL (default: `$FORGEBENCH_BASE_URL` or `https://api.forgebench.ai`; use `http://localhost:8000` for local dev).
+- `base_url` — where the app talks: the control plane, or your data plane if the workspace has one (default: `$FORGEBENCH_BASE_URL` or `https://api.forgebench.ai`; use `http://localhost:8000` for local dev).
+- `control_url` — the control plane, only for a workspace with a data plane (default: `$FORGEBENCH_CONTROL_URL`; see below).
 - `timeout` — per-request timeout in seconds (default `60`).
 - `max_retries` — bounded retries with backoff (default `2`). Reads retry on
   `408`/`425`/`429`/`5xx`, read timeouts and network errors (shared contract:
@@ -533,6 +534,35 @@ Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
 Client-supplied `api_key` / `api_base` are never manufactured by the SDK; the
 chokepoint strips them server-side regardless. Provider credentials live only in
 Forgebench's per-tenant encrypted vault.
+
+## Workspaces with a data plane (1.5.0)
+
+If your workspace runs its own data plane, the app has two addresses:
+
+```bash
+export FORGEBENCH_BASE_URL=https://forgebench.internal.example.com   # your data plane
+export FORGEBENCH_CONTROL_URL=https://api.forgebench.ai              # the control plane
+```
+
+(or `Forgebench(base_url=..., control_url=...)`, the same on `SkillsHook`.)
+
+- **To `base_url`:** chat, audio, agent tools, tracing and `whoami`. Your prompts and traces go there.
+- **To `control_url`:** `agents.*` (apart from the runs and tasks below), `workflows.*`,
+  `environments.*`, `skills.*` and `SkillsHook`, `voice.*` administration and `metering_summary`.
+- **Not available on your own deployment yet:** `runs.*`, `agents.run` (with or without a message) and agent
+  tasks (`agents.call`/`task`/`cancel`/`next_task`/`reply`/`serve`) raise `FeatureNotOnDataPlaneError`.
+
+A control address needs a base address too: `control_url` without `base_url` is refused, and only
+`FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
+even when the `base_url` you pass is not a data plane, so unset it for local use.
+
+The key is sent only to these two addresses. Without `control_url`, a control-plane method raises
+`ControlURLRequiredError` and is not sent. To tell, the SDK asks an `https` `base_url` other than
+`api.forgebench.ai` for its `/health` once per client, without the key, before the first such method. If you have
+no data plane, you don't need `control_url`.
+
+A control plane that refuses a call for a workspace with a data plane raises `WorkspaceOnDataPlaneError` (403);
+`data_plane_origin` names the address to use as `base_url`. The SDK does not resend the call there.
 
 ## Full example
 
@@ -581,7 +611,7 @@ marker on the wire. The ingest API discards all attributes before storage.
 Do not encode secrets or customer data in trace IDs or span IDs.
 
 Install from the SDK source containing `otel-content-free` in `pyproject.toml`.
-The current source is SDK 1.4.0 with OTel 1.38.0 pinned in this extra. From this
+The current source is SDK 1.5.0 with OTel 1.38.0 pinned in this extra. From this
 package directory:
 
 ```bash

@@ -29,6 +29,9 @@ import java.util.function.UnaryOperator;
  * {@code Forgebench.builder().build()} works in production and local dev only
  * needs {@code .baseUrl("http://localhost:8000")}.
  *
+ * <p>A workspace with its own data plane has two addresses: {@code baseUrl} is the plane (model calls, tools,
+ * traces) and {@code controlUrl} ({@code FORGEBENCH_CONTROL_URL}) the control plane, for the methods only it serves.
+ *
  * <p>The client also carries the tracing API ({@link #tracing()}): steps are
  * recorded with this client's key and sent in the background.
  *
@@ -53,8 +56,11 @@ public final class Forgebench implements AutoCloseable {
         String apiKey = b.apiKey != null ? b.apiKey : b.env.apply("FORGEBENCH_API_KEY");
         String baseUrl = b.baseUrl;
         if (baseUrl == null || baseUrl.isEmpty()) baseUrl = b.env.apply("FORGEBENCH_BASE_URL");
+        Addresses.requireBaseUrl(baseUrl, b.controlUrl, b.env.apply("FORGEBENCH_CONTROL_URL"));
         if (baseUrl == null || baseUrl.isEmpty()) baseUrl = Transport.DEFAULT_BASE_URL;
-        this.transport = new Transport(apiKey, baseUrl, b.timeout, b.streamTimeout, b.maxRetries,
+        String controlUrl = b.controlUrl;
+        if (controlUrl == null || controlUrl.isEmpty()) controlUrl = b.env.apply("FORGEBENCH_CONTROL_URL");
+        this.transport = new Transport(apiKey, baseUrl, controlUrl, b.timeout, b.streamTimeout, b.maxRetries,
                 b.defaultHeaders, b.httpClient);
         TracingConfig tracingConfig = b.tracing != null ? b.tracing : TracingConfig.fromEnv(b.env);
         this.tracing = new Tracing(tracingConfig,
@@ -166,6 +172,7 @@ public final class Forgebench implements AutoCloseable {
     public static final class Builder {
         private String apiKey;
         private String baseUrl;
+        private String controlUrl;
         private Duration timeout = Transport.DEFAULT_TIMEOUT;
         private Duration streamTimeout = Transport.DEFAULT_STREAM_TIMEOUT;
         private int maxRetries = Transport.DEFAULT_MAX_RETRIES;
@@ -185,6 +192,16 @@ public final class Forgebench implements AutoCloseable {
         /** Defaults to {@code $FORGEBENCH_BASE_URL}, then https://api.forgebench.ai. */
         public Builder baseUrl(String baseUrl) {
             this.baseUrl = baseUrl;
+            return this;
+        }
+
+        /**
+         * The control plane, for the methods only it serves (agents, workflows, environments, voice admin ...)
+         * when {@code baseUrl} is a data plane. Defaults to {@code $FORGEBENCH_CONTROL_URL}; unset, they go to
+         * the base URL.
+         */
+        public Builder controlUrl(String controlUrl) {
+            this.controlUrl = controlUrl;
             return this;
         }
 
