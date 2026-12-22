@@ -911,13 +911,13 @@ class VoicePolicy:
         return self._t.request("GET", "/v1/voice/policy")
 
     def update(self, **fields: Any) -> Dict[str, Any]:
-        """Replace the voice policy (admin). Fields: ``disclosure_mode``
+        """Save the voice policy (admin). Fields: ``disclosure_mode``
         (``log`` | ``enforce`` | ``inject``), ``disclosure_phrases``,
         ``inject_text``, ``default_language``, ``marking_required``,
         ``marking_min_level``, ``transcript_guardrails``,
         ``voice_assets_required_for``, ``voice_trace_content`` (default off:
         when on, gateway transcripts/TTS text AND customer telemetry content
-        are recorded). Omitted fields reset to defaults. ``update(**get())``
+        are recorded). Omitted fields keep their stored values. ``update(**get())``
         works: the read-only ``updated_at`` is dropped."""
         return self._t.request("PUT", "/v1/voice/policy", json_body=_policy_body(fields))
 
