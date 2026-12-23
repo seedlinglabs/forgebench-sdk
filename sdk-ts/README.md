@@ -103,8 +103,10 @@ new Forgebench({
 - **To `baseUrl`:** chat, audio, agent tools, tracing, `whoami` and `health`. Your prompts and traces go there.
 - **To `controlUrl`:** `agents.*` (apart from runs and tasks below), `keys`, `deployments`, `audit`,
   `metering`, `workflows`, `environments`, `skills` and `SkillsHook`, and `voice` administration.
-- **Not available on your own deployment yet:** `runs.*`, `agents.run` and agent tasks
-  (`agents.call`/`getTask`/`cancelTask`/`nextTask`/`reply`/`serve`) throw `FeatureNotOnDataPlaneError`.
+  Also reading a run or task it already holds: `runs.retrieve`, `runs.waitForCompletion`
+  and `agents.getTask`.
+- **Not available on your own deployment yet:** `runs.create`, `agents.run` and agent tasks
+  (`agents.call`/`cancelTask`/`nextTask`/`reply`/`serve`) throw `FeatureNotOnDataPlaneError`.
 
 A control address needs a base address too: `controlUrl` without `baseUrl` is refused, and only
 `FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins

@@ -108,13 +108,13 @@ test("runs and agent tasks are not sent from a plane", async () => {
     const forgebench = client(s, options);
     for (const call of [
       () => forgebench.runs.create({ model: "m", input: {} }),
-      () => forgebench.runs.retrieve("r1"),
       // carries content: never to the control plane
       async () => forgebench.agents.run("a1", { message: "a prompt" }),
       async () => {
         for await (const _ of forgebench.agents.run("a1", { message: "a prompt", stream: true })) break;
       },
       () => forgebench.agents.call("billing", { text: "hi" }),
+      () => forgebench.agents.cancelTask("billing", "t1"),
       () => forgebench.agents.nextTask(),
       () => forgebench.agents.serve(() => "ok", { maxTasks: 1 }),
     ]) {
@@ -124,6 +124,20 @@ test("runs and agent tasks are not sent from a plane", async () => {
     }
     assert.deepEqual(s.calls, ["GET plane.internal.test/health"]);
   }
+});
+
+test("reading a run or task goes to the control plane, which already holds it", async () => {
+  const s = server();
+  const both = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+  await both.runs.retrieve("r1");
+  await both.agents.getTask("billing", "t1");
+  assert.deepEqual(s.calls.map((c) => c.split("?")[0]), [
+    "GET control.test/v1/runs/r1",
+    "GET control.test/v1/agents/billing/tasks/t1",
+  ]);
+  const alone = server();
+  await assert.rejects(client(alone, { baseUrl: PLANE }).runs.retrieve("r1"), ControlUrlRequiredError);
+  assert.deepEqual(alone.calls, ["GET plane.internal.test/health"]);
 });
 
 for (const [name, baseUrl] of [["default", undefined], ["explicit", "https://api.forgebench.ai/"], ["http", "http://localhost:8000"]] as const) {

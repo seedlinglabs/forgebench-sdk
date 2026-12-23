@@ -107,12 +107,12 @@ class TwoAddressesTest {
             http.requests.clear();
             for (Runnable call : List.<Runnable>of(
                     () -> client.runs().create(Map.of("secret", 1)),
-                    () -> client.runs().get("r1"),
                     () -> client.agents().run("a1"),
                     // carries content: never to the control plane
                     () -> client.agents().run("a1", MessageRunParams.builder("a prompt").build()),
                     () -> client.agents().runStream("a1", MessageRunParams.builder("a prompt").build()),
                     () -> client.agents().call("billing", "hi"),
+                    () -> client.agents().cancel("billing", "t1"),
                     () -> client.agents().nextTask(),
                     () -> client.agents().serve(task -> "ok", ServeOptions.builder().maxTasks(1).build()))) {
                 FeatureNotOnDataPlaneException e = assertThrows(FeatureNotOnDataPlaneException.class, call::run);
@@ -121,6 +121,18 @@ class TwoAddressesTest {
             }
             assertEquals(List.of("GET plane.internal.test/health"), http.calls());
         }
+    }
+
+    @Test
+    void readingARunOrTaskGoesToTheControlPlaneWhichHoldsIt() {
+        Forgebench both = builder().baseUrl(PLANE).controlUrl(CONTROL).build();
+        both.runs().get("r1");
+        both.agents().task("billing", "t1");
+        assertEquals(List.of("GET control.test/v1/runs/r1", "GET control.test/v1/agents/billing/tasks/t1"),
+                http.calls().stream().map(c -> c.split("\\?")[0]).collect(java.util.stream.Collectors.toList()));
+        http.requests.clear();
+        assertThrows(ControlUrlRequiredException.class, () -> builder().baseUrl(PLANE).build().runs().get("r1"));
+        assertEquals(List.of("GET plane.internal.test/health"), http.calls());
     }
 
     @ParameterizedTest

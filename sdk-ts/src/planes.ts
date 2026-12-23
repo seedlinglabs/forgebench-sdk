@@ -2,7 +2,7 @@
  * Which of an app's two addresses a request goes to (FB-2193).
  *
  * `baseUrl` is where the app talks: the data plane, for a workspace that has one. `controlUrl` is the control
- * plane, for the methods only it serves. The two patterns mirror the server's route list
+ * plane, for the methods only it serves. The patterns mirror the server's route list
  * (packages/route-contract/routes.json); tests check every method against it.
  *
  * The SDK asks `baseUrl` whether it is a data plane (`GET /health`, no key) only when the answer changes what
@@ -16,6 +16,8 @@ import { BaseUrlRequiredError, ControlUrlRequiredError, FeatureNotOnDataPlaneErr
 const HOSTED_HOST = "api.forgebench.ai";
 // Agent runs and tasks: their prompts and results have no home on a plane, and must not go to the control plane.
 const NOT_ON_PLANE = /^\/v1\/(runs|agents\/[^/]+\/(run|tasks))(\/|$)/;
+// Reading one run or task the control plane already holds. The request carries only its id, so it goes there.
+const HELD = /^\/v1\/(runs\/(?!pinned$)[^/]+|agents\/(?!me\/)[^/]+\/tasks\/[^/]+)$/;
 const CONTROL = /^\/v1\/(agents|auth\/keys|keys|deployments|audit|metering|environments|workflows|skills|voice)(\/|$)/;
 const CHECK_TIMEOUT_MS = 5_000;
 const HOSTED_URL = /^https:\/\/api\.forgebench\.ai(:443)?\/*$/i;
@@ -71,8 +73,9 @@ export class Addresses {
   /** The full URL (before any query) for `path`; throws, sending nothing, when a plane cannot serve it. */
   async resolve(path: string): Promise<string> {
     const route = path.startsWith("/") ? path : `/${path}`;
-    const notOnPlane = NOT_ON_PLANE.test(route);
-    const control = !notOnPlane && CONTROL.test(route);
+    const held = HELD.test(route);
+    const notOnPlane = !held && NOT_ON_PLANE.test(route);
+    const control = held || (!notOnPlane && CONTROL.test(route));
     if (control && this.controlUrl) return this.controlUrl + route;
     if ((control || notOnPlane) && (await this.isPlane())) {
       if (notOnPlane) {

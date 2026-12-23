@@ -19,7 +19,7 @@ import java.util.regex.Pattern;
  * Which of an app's two addresses a request goes to (FB-2193).
  *
  * <p>{@code baseUrl} is where the app talks: the data plane, for a workspace that has one. {@code controlUrl} is the
- * control plane, for the methods only it serves. The two patterns mirror the server's route list
+ * control plane, for the methods only it serves. The patterns mirror the server's route list
  * (packages/route-contract/routes.json); tests check every method against it.
  *
  * <p>The SDK asks {@code baseUrl} whether it is a data plane ({@code GET /health}, no key) only when the answer
@@ -31,6 +31,9 @@ final class Addresses {
     private static final String HOSTED_HOST = "api.forgebench.ai";
     // Agent runs and tasks: their prompts and results have no home on a plane, and must not go to the control plane.
     private static final Pattern NOT_ON_PLANE = Pattern.compile("^/v1/(runs|agents/[^/]+/(run|tasks))(/|$)");
+    // Reading one run or task the control plane already holds. The request carries only its id, so it goes there.
+    private static final Pattern HELD =
+            Pattern.compile("^/v1/(runs/(?!pinned$)[^/]+|agents/(?!me/)[^/]+/tasks/[^/]+)$");
     private static final Pattern CONTROL = Pattern.compile(
             "^/v1/(agents|auth/keys|keys|deployments|audit|metering|environments|workflows|skills|voice)(/|$)");
     private static final Pattern HTTPS_HOST = Pattern.compile("^https://([^/:?#]+)", Pattern.CASE_INSENSITIVE);
@@ -90,8 +93,9 @@ final class Addresses {
     String resolve(String path) {
         String relative = path.replaceAll("^/+", "");
         String route = "/" + relative;
-        boolean notOnPlane = NOT_ON_PLANE.matcher(route).find();
-        boolean control = !notOnPlane && CONTROL.matcher(route).find();
+        boolean held = HELD.matcher(route).find();
+        boolean notOnPlane = !held && NOT_ON_PLANE.matcher(route).find();
+        boolean control = held || (!notOnPlane && CONTROL.matcher(route).find());
         if (control && controlUrl != null) return controlUrl + relative;
         if ((control || notOnPlane) && isPlane()) {
             if (notOnPlane) {

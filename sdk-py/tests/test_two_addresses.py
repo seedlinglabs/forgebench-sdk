@@ -175,11 +175,12 @@ def test_runs_and_agent_tasks_are_not_sent_from_a_plane(kwargs):
     fb = client(server, base_url=PLANE, **kwargs)
     for call in (
         lambda: fb.runs.create(input={"secret": 1}),
-        lambda: fb.runs.get("r1"),
+        lambda: fb.runs.create(input={"secret": 1}, agent_id="a1"),
         lambda: fb.agents.run("a1", input={}),
         lambda: fb.agents.run("a1", message="a prompt"),  # carries content: never to the control plane
         lambda: list(fb.agents.run("a1", message="a prompt", stream=True)),  # a stream sends on first read
         lambda: fb.agents.call("billing", text="hi"),
+        lambda: fb.agents.cancel("billing", "t1"),
         lambda: fb.agents.next_task(),
         lambda: fb.agents.serve(lambda task: "ok", max_tasks=1),
     ):
@@ -187,6 +188,25 @@ def test_runs_and_agent_tasks_are_not_sent_from_a_plane(kwargs):
             call()
         assert caught.value.code == "feature_not_on_data_plane"
         assert "not available on your own deployment yet" in str(caught.value)
+    assert server.calls == ["GET plane.internal.test/health"]
+
+
+def test_reading_a_run_or_task_goes_to_the_control_plane():
+    """The control plane already holds it, and the request carries only its id."""
+    server = Server()
+    fb = client(server, base_url=PLANE, control_url=CONTROL)
+    for call in (lambda: fb.runs.get("r1"), lambda: fb.agents.task("billing", "t1")):
+        try:
+            call()
+        except TypeError:
+            pass  # the stub reply is not a run or a task; the request is what counts
+    assert [c.split("?")[0] for c in server.calls] == [
+        "GET control.test/v1/runs/r1", "GET control.test/v1/agents/billing/tasks/t1",
+    ]  # fmt: skip
+    server = Server()
+    fb = client(server, base_url=PLANE)
+    with pytest.raises(ControlURLRequiredError):
+        fb.runs.get("r1")
     assert server.calls == ["GET plane.internal.test/health"]
 
 

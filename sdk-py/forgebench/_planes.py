@@ -1,7 +1,7 @@
 """Which of an app's two addresses a request goes to (FB-2193).
 
 ``base_url`` is where the app talks: the data plane, for a workspace that has one. ``control_url`` is the control
-plane, for the methods only it serves. The two patterns mirror the server's route list
+plane, for the methods only it serves. The patterns mirror the server's route list
 (packages/route-contract/routes.json); tests check every method against it.
 
 The SDK asks ``base_url`` whether it is a data plane (``GET /health``, no key) only when the answer changes what
@@ -27,6 +27,8 @@ _HOSTED_URL = re.compile(rf"https://{re.escape(HOSTED_HOST)}(:443)?/*", re.IGNOR
 _warned_hosted_default = False
 # Agent runs and tasks: their prompts and results have no home on a plane, and must not go to the control plane.
 _NOT_ON_PLANE = re.compile(r"/v1/(runs|agents/[^/]+/(run|tasks))(/|$)")
+# Reading one run or task the control plane already holds. The request carries only its id, so it goes there.
+_HELD = re.compile(r"/v1/(runs/(?!pinned$)[^/]+|agents/(?!me/)[^/]+/tasks/[^/]+)$")
 _CONTROL = re.compile(r"/v1/(agents|auth/keys|keys|deployments|audit|metering|environments|workflows|skills|voice)(/|$)")
 
 
@@ -69,8 +71,9 @@ class Addresses:
     def url(self, path: str) -> Optional[str]:
         """Where ``path`` goes, or None when that depends on :attr:`plane` and it is not known yet."""
         route = "/" + path.lstrip("/")
-        not_on_plane = bool(_NOT_ON_PLANE.match(route))
-        control = not not_on_plane and bool(_CONTROL.match(route))
+        held = bool(_HELD.match(route))
+        not_on_plane = not held and bool(_NOT_ON_PLANE.match(route))
+        control = held or (not not_on_plane and bool(_CONTROL.match(route)))
         base = self.base_url
         if control and self.control_url:
             base = self.control_url

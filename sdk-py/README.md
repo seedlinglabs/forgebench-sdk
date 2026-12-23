@@ -548,9 +548,10 @@ export FORGEBENCH_CONTROL_URL=https://api.forgebench.ai              # the contr
 
 - **To `base_url`:** chat, audio, agent tools, tracing and `whoami`. Your prompts and traces go there.
 - **To `control_url`:** `agents.*` (apart from the runs and tasks below), `workflows.*`,
-  `environments.*`, `skills.*` and `SkillsHook`, `voice.*` administration and `metering_summary`.
-- **Not available on your own deployment yet:** `runs.*`, `agents.run` (with or without a message) and agent
-  tasks (`agents.call`/`task`/`cancel`/`next_task`/`reply`/`serve`) raise `FeatureNotOnDataPlaneError`.
+  `environments.*`, `skills.*` and `SkillsHook`, `voice.*` administration and `metering_summary`. Also reading a
+  run or task it already holds: `runs.get`, `runs.wait` and `agents.task`.
+- **Not available on your own deployment yet:** `runs.create`, `agents.run` (with or without a message) and agent
+  tasks (`agents.call`/`cancel`/`next_task`/`reply`/`serve`) raise `FeatureNotOnDataPlaneError`.
 
 A control address needs a base address too: `control_url` without `base_url` is refused, and only
 `FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
