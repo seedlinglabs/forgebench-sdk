@@ -187,10 +187,15 @@ final class Transport {
         boolean keyed = mintsIdempotencyKey(method, path);
         Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
         String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
-        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, false, longPoll, null, null);
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, false, longPoll, null, null, false);
         HttpResponse<byte[]> resp;
         try {
             resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), idempotent || keyed, key);
+            if (resp.statusCode() / 100 != 2 && addresses.readsFromControl(method, path, req.uri(),
+                    errorFor(resp.statusCode(), resp.headers(), resp.body()))) {
+                resp = heldByControl(
+                        buildRequest(method, path, null, params, sent, false, longPoll, null, null, true), resp);
+            }
             raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
         } catch (ForgebenchException e) {
             if (key != null) e.setIdempotencyKey(key);
@@ -202,6 +207,16 @@ final class Transport {
             return Json.READER.readTree(body);
         } catch (IOException e) {
             throw new ForgebenchException("control plane returned a non-JSON body: " + e.getMessage(), e);
+        }
+    }
+
+    /** The control plane's copy of a run or task, or {@code planeAnswer} when it has none to give. */
+    private HttpResponse<byte[]> heldByControl(HttpRequest read, HttpResponse<byte[]> planeAnswer) {
+        try {
+            HttpResponse<byte[]> resp = send(read, HttpResponse.BodyHandlers.ofByteArray(), false, null);
+            return resp.statusCode() / 100 == 2 ? resp : planeAnswer;
+        } catch (ForgebenchException e) {
+            return planeAnswer;
         }
     }
 
@@ -220,7 +235,8 @@ final class Transport {
      */
     HttpResponse<byte[]> requestRaw(String method, String path, Object jsonBody, byte[] rawBody,
                                     String rawContentType, Map<String, String> extraHeaders) {
-        HttpRequest req = buildRequest(method, path, jsonBody, null, extraHeaders, false, null, rawBody, rawContentType);
+        HttpRequest req = buildRequest(method, path, jsonBody, null, extraHeaders, false, null, rawBody, rawContentType,
+                false);
         HttpResponse<byte[]> resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), false, null);
         raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
         return resp;
@@ -268,7 +284,7 @@ final class Transport {
         boolean keyed = mintsIdempotencyKey(method, path);
         Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
         String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
-        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, true, null, null, null);
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, true, null, null, null, false);
         HttpResponse<StreamBody> resp;
         StreamBody body;
         try {
@@ -381,9 +397,9 @@ final class Transport {
 
     private HttpRequest buildRequest(String method, String path, Object jsonBody, Map<String, ?> params,
                                      Map<String, String> extraHeaders, boolean stream, Duration longPoll,
-                                     byte[] rawBody, String rawContentType) {
+                                     byte[] rawBody, String rawContentType, boolean fromControl) {
         Duration t = longPoll == null ? timeout : max(timeout, longPoll.plus(LONG_POLL_SLACK));
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(fullUrl(path, params)))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(fullUrl(path, params, fromControl)))
                 // For a stream this bounds only the wait for response headers.
                 .timeout(t);
         headers.forEach(b::setHeader);
@@ -410,8 +426,8 @@ final class Transport {
         return b.build();
     }
 
-    private String fullUrl(String path, Map<String, ?> params) {
-        StringBuilder url = new StringBuilder(addresses.resolve(path));
+    private String fullUrl(String path, Map<String, ?> params, boolean fromControl) {
+        StringBuilder url = new StringBuilder(addresses.resolve(path, fromControl));
         if (params != null) {
             char sep = '?';
             for (Map.Entry<String, ?> e : params.entrySet()) {

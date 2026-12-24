@@ -262,7 +262,18 @@ export class Transport {
 
   /** JSON request returning a typed body. Retries transient failures. */
   async request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
-    const res = await this.send(path, opts, false);
+    let res: Response;
+    let sentTo = "";
+    try {
+      res = await this.send(path, opts, false, false, (address) => (sentTo = address));
+    } catch (err) {
+      if (!this.addresses.readsFromControl(opts.method ?? "GET", path, err, sentTo)) throw err;
+      try {
+        res = await this.send(path, opts, false, true);
+      } catch {
+        throw err; // the control plane has no copy to give: the plane's answer stands
+      }
+    }
     if (res.status === 204) return undefined as T;
     const text = await res.text();
     if (!text) return undefined as T;
@@ -283,9 +294,17 @@ export class Transport {
     return this.send(path, opts, true);
   }
 
-  private async send(path: string, opts: RequestOptions, streaming: boolean): Promise<Response> {
+  private async send(
+    path: string,
+    opts: RequestOptions,
+    streaming: boolean,
+    fromControl = false,
+    onAddress?: (address: string) => void,
+  ): Promise<Response> {
     const method = opts.method ?? (opts.body !== undefined || opts.form !== undefined ? "POST" : "GET");
-    const url = this.buildUrl(await this.addresses.resolve(path), opts.query);
+    const address = await this.addresses.resolve(path, fromControl);
+    onAddress?.(address);
+    const url = this.buildUrl(address, opts.query);
     const hasJson = opts.body !== undefined && opts.body !== null;
     const headers = this.headers(opts.headers, hasJson);
     if (streaming) headers.set("Accept", "text/event-stream");

@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -20,6 +22,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -195,10 +198,15 @@ class RouteContractTest {
         return out;
     }
 
-    private static String sideOf(List<Route> routes, HttpRequest r) {
+    private static final Set<String> FEATURE_SIDES = Set.of("agent_tasks", "agent_runs");
+
+    private static String sideOf(List<Route> routes, HttpRequest r, boolean listed) {
         return routes.stream()
                 .filter(route -> route.method.equals(r.method()) && route.path.matcher(r.uri().getPath()).matches())
-                .map(route -> route.side)
+                // The stub plane lists no features, so tasks and runs are not there; one already held is read from control.
+                .map(route -> !FEATURE_SIDES.contains(route.side) ? route.side
+                        : listed ? "data"
+                        : r.method().equals("GET") && !r.uri().getPath().endsWith("/next") ? "control" : "not_on_plane")
                 .findFirst()
                 .orElseThrow(() -> new AssertionError(r.method() + " " + r.uri().getPath()
                         + " is not a route the server has"));
@@ -209,10 +217,12 @@ class RouteContractTest {
         RuntimeException refused;
     }
 
-    private static Sent send(Call call, boolean plane) {
+    private static Sent send(Call call, boolean plane, boolean listed) {
         FakeHttpClient http = new FakeHttpClient();
         http.reply = r -> new FakeHttpClient.Reply(200, REPLY);
-        http.health = r -> new FakeHttpClient.Reply(200, "{\"own_data_plane\":" + plane + "}");
+        String features = listed ? "[\"agent_tasks\",\"agent_runs\"]" : "[]";
+        http.health = r -> new FakeHttpClient.Reply(200,
+                "{\"own_data_plane\":" + plane + ",\"features\":" + features + "}");
         Forgebench.Builder builder = Forgebench.builder()
                 .env(Map.of("FORGEBENCH_TRACING_ENABLED", "false")::get)
                 .apiKey("sk").httpClient(http).maxRetries(0);
@@ -232,20 +242,22 @@ class RouteContractTest {
         return sent;
     }
 
-    @Test
-    void everyMethodGoesToTheSideTheRouteListSays() throws IOException {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void everyMethodGoesToTheSideTheRouteListSays(boolean listed) throws IOException {
         assumeTrue(Files.exists(CONTRACT), "the route list is not shipped with the public SDKs");
         List<Route> routes = routes();
         for (Map.Entry<String, List<Call>> entry : CALLS.entrySet()) {
             for (Call call : entry.getValue()) {
                 String name = entry.getKey();
                 // Without a plane: record which routes the method uses, all of them on the one address.
-                Sent without = send(call, false);
+                Sent without = send(call, false, listed);
                 assertFalse(without.requests.isEmpty(), name);
                 assertTrue(without.requests.stream().allMatch(r -> r.uri().getHost().equals("control.test")), name);
-                List<String> sides = without.requests.stream().map(r -> sideOf(routes, r)).collect(Collectors.toList());
+                List<String> sides = without.requests.stream().map(r -> sideOf(routes, r, listed))
+                        .collect(Collectors.toList());
 
-                Sent onPlane = send(call, true);
+                Sent onPlane = send(call, true, listed);
                 if (sides.contains("not_on_plane")) {
                     assertTrue(onPlane.refused instanceof FeatureNotOnDataPlaneException, name);
                     assertTrue(onPlane.requests.isEmpty(), name);

@@ -42,7 +42,7 @@ public final class Runs {
     }
 
     public Run get(String runId) {
-        return t.convert(t.request("GET", "/v1/runs/" + runId, null, null, null), Run.class);
+        return t.convert(t.request("GET", "/v1/runs/" + Transport.seg(runId), null, null, null), Run.class);
     }
 
     /** Poll until the run is terminal: 60s timeout, every 500ms. */

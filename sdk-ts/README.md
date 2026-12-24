@@ -105,17 +105,46 @@ new Forgebench({
   `metering`, `workflows`, `environments`, `skills` and `SkillsHook`, and `voice` administration.
   Also reading a run or task it already holds: `runs.retrieve`, `runs.waitForCompletion`
   and `agents.getTask`.
-- **Not available on your own deployment yet:** `runs.create`, `agents.run` and agent tasks
-  (`agents.call`/`cancelTask`/`nextTask`/`reply`/`serve`) throw `FeatureNotOnDataPlaneError`.
+- **Not available on your own deployment yet:** `agents.run`, and a pinned run (`runs.create` with
+  `deployment_version_id`), throw `FeatureNotOnDataPlaneError`.
+- **Agent runs** (`runs.create`/`retrieve`/`waitForCompletion`) go to `baseUrl` when your data plane's `/health`
+  lists `agent_runs`. Only agents bound to AgentCore run there. When it does not list them, reads come from
+  `controlUrl` and `runs.create` throws `FeatureNotOnDataPlaneError`, sending nothing. A run made before your
+  workspace moved is not on your plane, so `runs.retrieve` then reads it from `controlUrl`; only the run id goes
+  there. The client keeps the list for its life: restart running apps after agent runs are turned on. A run is never
+  resent for you after a timeout, a dropped connection or a `5xx`, because the agent may have acted already.
+- **Agent tasks** (`agents.call`/`getTask`/`cancelTask`/`nextTask`/`reply`/`serve`) go to `baseUrl` when your data
+  plane's `/health` lists `agent_tasks`. When it does not, `agents.getTask` reads from `controlUrl` and the others
+  throw `FeatureNotOnDataPlaneError`, sending nothing. A task opened before your workspace moved is not on your
+  plane, so `agents.getTask` then reads it from `controlUrl`. The client keeps the list for its life: restart
+  running apps after agent tasks are turned on.
+  That read of an old task sends the callee's name and the task id, never content, to `controlUrl`; an app that needs
+  no old tasks, and no other control-plane method, can leave `controlUrl` out.
+  If `controlUrl` cannot be reached, or answers an error such as 401 or 5xx, that read ends with your plane's own
+  "not found" or refusal.
+  And while your plane cannot be reached, reading an older run or task fails too, although the control plane holds it.
+
+Your plane can refuse a run: `PermissionDeniedError` (`code` `feature_not_on_data_plane`: not turned on for this
+workspace; `agent_runs_stopped`: no new runs; `agent_invoke_refused`: this key may not run this agent), `ConflictError`
+(`agent_not_on_runtime`, `runtime_halted`, `runtime_not_allowed`, `agent_run_storage_full`), `ForgebenchAPIError` (413,
+`agent_run_input_too_large`) or `InternalServerError` (503: `agent_runtime_busy`, send it again shortly;
+`agent_runtime_unavailable`, ask your administrator).
+
+Your plane can refuse a task: `PermissionDeniedError` (`code` `feature_not_on_data_plane`: not turned on for this
+workspace; `agent_tasks_stopped`: no new tasks), `InternalServerError` (`agent_tasks_recovering`: send it again in a
+minute, it is not resent for you) or `ConflictError` (`agent_task_storage_full`, `push_delivery_not_on_data_plane`).
+`serve` throws a refused claim and stops.
 
 A control address needs a base address too: `controlUrl` without `baseUrl` is refused, and only
 `FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
 even when the `baseUrl` you pass is not a data plane, so unset it for local use.
 
 The key is sent only to these two addresses. Without `controlUrl`, a control-plane method throws
-`ControlUrlRequiredError` and is not sent. To tell, the SDK asks an `https` `baseUrl` other than
-`api.forgebench.ai` for its `/health` once per client, without the key, before the first such method. If you have
-no data plane, you don't need `controlUrl`.
+`ControlUrlRequiredError` and is not sent. To tell, the SDK asks an `https` `baseUrl` other than `api.forgebench.ai`
+for its `/health`, without the key, before the first such, task or run method, and keeps the answer for the life of
+the client. A check that gets no answer, a `429` or a `5xx` is repeated on the next call; one that is refused or
+unreadable (a login page, say) is repeated after 60 seconds. A proxy in front of your data plane must let `/health`
+through. If you have no data plane, you don't need `controlUrl`.
 
 A control plane that refuses a call for a workspace with a data plane throws `WorkspaceOnDataPlaneError` (403, a
 `PermissionDeniedError`); `dataPlaneOrigin` names the address to use as `baseUrl`. The SDK does not resend the

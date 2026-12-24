@@ -39,6 +39,7 @@ import httpx
 from ._exceptions import (
     APIError,
     ForgebenchConnectionError,
+    ForgebenchError,
     StreamError,
     raise_for_response,
 )
@@ -235,6 +236,8 @@ class SyncTransport:
             method, path, json_body=json_body, params=params, headers=headers, stream=False,
             idempotent=idempotent,
         )
+        if self._addresses.read_from_control(method, path, response):
+            response = self._held_by_control(method, path, params, headers, response)
         try:
             raise_for_response(response)
             if response.status_code == 204 or not response.content:
@@ -242,6 +245,23 @@ class SyncTransport:
             return response.json()
         finally:
             response.close()
+
+    def _held_by_control(
+        self,
+        method: str,
+        path: str,
+        params: Optional[Mapping[str, Any]],
+        headers: Optional[Mapping[str, str]],
+        plane_answer: httpx.Response,
+    ) -> httpx.Response:
+        """The control plane's copy of a run or task, or ``plane_answer`` when it has none to give."""
+        try:
+            response = self._send(
+                method, path, json_body=None, params=params, headers=headers, stream=False, from_control=True
+            )
+        except ForgebenchError:
+            return plane_answer
+        return response if response.is_success else plane_answer
 
     def request_raw(
         self,
@@ -320,8 +340,9 @@ class SyncTransport:
         data: Optional[Mapping[str, Any]] = None,
         files: Optional[Any] = None,
         idempotent: bool = False,
+        from_control: bool = False,
     ) -> httpx.Response:
-        url = self._addresses.resolve(self._client, path)
+        url = self._addresses.resolve(self._client, path, from_control=from_control)
         key: Optional[str] = None
         if _mints_idempotency_key(method, path):
             # One key per logical call, sent on each of its retries.
@@ -426,6 +447,8 @@ class AsyncTransport:
             method, path, json_body=json_body, params=params, headers=headers, stream=False,
             idempotent=idempotent,
         )
+        if self._addresses.read_from_control(method, path, response):
+            response = await self._held_by_control(method, path, params, headers, response)
         try:
             raise_for_response(response)
             if response.status_code == 204 or not response.content:
@@ -433,6 +456,23 @@ class AsyncTransport:
             return response.json()
         finally:
             await response.aclose()
+
+    async def _held_by_control(
+        self,
+        method: str,
+        path: str,
+        params: Optional[Mapping[str, Any]],
+        headers: Optional[Mapping[str, str]],
+        plane_answer: httpx.Response,
+    ) -> httpx.Response:
+        """See :meth:`SyncTransport._held_by_control`."""
+        try:
+            response = await self._send(
+                method, path, json_body=None, params=params, headers=headers, stream=False, from_control=True
+            )
+        except ForgebenchError:
+            return plane_answer
+        return response if response.is_success else plane_answer
 
     async def request_raw(
         self,
@@ -521,8 +561,9 @@ class AsyncTransport:
         data: Optional[Mapping[str, Any]] = None,
         files: Optional[Any] = None,
         idempotent: bool = False,
+        from_control: bool = False,
     ) -> httpx.Response:
-        url = await self._addresses.aresolve(self._client, path)
+        url = await self._addresses.aresolve(self._client, path, from_control=from_control)
         key: Optional[str] = None
         if _mints_idempotency_key(method, path):
             # One key per logical call, sent on each of its retries.

@@ -95,7 +95,11 @@ export class WorkspaceOnDataPlaneError extends PermissionDeniedError {
 export class BaseUrlRequiredError extends ForgebenchError {}
 /** A control-plane method was called on a data plane without `controlUrl`. The call was not sent. */
 export class ControlUrlRequiredError extends ForgebenchError {}
-/** A method (agent runs, agent tasks) that a workspace with a data plane does not have. The call was not sent. */
+/**
+ * A method that a workspace with a data plane does not have: a pinned run or a one-answer agent run, and agent runs or
+ * tasks while its deployment does not list them. Those may need to be turned on there, and the app restarted
+ * afterwards. The call was not sent.
+ */
 export class FeatureNotOnDataPlaneError extends ForgebenchError {
   readonly code = "feature_not_on_data_plane";
 }

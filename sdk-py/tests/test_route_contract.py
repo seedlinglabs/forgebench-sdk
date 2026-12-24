@@ -113,21 +113,30 @@ def routes():
     return sorted(out, key=lambda r: r[2].count("{"))
 
 
-def side_of(method, path):
+FEATURE_SIDES = ("agent_tasks", "agent_runs")
+
+
+def side_of(method, path, *, listed=False):
     for verb, pattern, _, side in routes():
         if verb == method and pattern.fullmatch(path):
-            return side
+            if side not in FEATURE_SIDES:
+                return side
+            if listed:
+                return "data"
+            # The stub plane lists no features, so tasks and runs are not there; one already held is read from control.
+            return "control" if method == "GET" and not path.endswith("/next") else "not_on_plane"
     raise AssertionError(f"{method} {path} is not a route the server has")
 
 
-def send(name_call, *, plane):
+def send(name_call, *, plane, listed=False):
     """The requests a method made and the local error it raised, if any."""
     seen = []
     missing = [True]
 
     def handler(request):
         if request.url.path == "/health":
-            return httpx.Response(200, json={"own_data_plane": plane})
+            features = list(FEATURE_SIDES) if listed else []
+            return httpx.Response(200, json={"own_data_plane": plane, "features": features})
         seen.append(request)
         if request.url.path.endswith("/skills/resolve") and missing[0]:
             missing[0] = False
@@ -155,16 +164,17 @@ def cases():
             yield pytest.param((name, call), id=f"{name}-{i}")
 
 
+@pytest.mark.parametrize("listed", [False, True], ids=["features_off", "features_on"])
 @pytest.mark.parametrize("case", cases())
-def test_method_goes_to_the_side_the_route_list_says(case):
+def test_method_goes_to_the_side_the_route_list_says(case, listed):
     # Without a plane: record which routes the method uses, all of them on the one address.
     without, error = send(case, plane=False)
     if case[0] != "agents.serve":
         assert without and error is None
     assert {r.url.host for r in without} == {"control.test"}
-    sides = [side_of(r.method, r.url.path) for r in without]
+    sides = [side_of(r.method, r.url.path, listed=listed) for r in without]
 
-    seen, error = send(case, plane=True)
+    seen, error = send(case, plane=True, listed=listed)
     if "not_on_plane" in sides:
         assert isinstance(error, FeatureNotOnDataPlaneError) and not seen
         return

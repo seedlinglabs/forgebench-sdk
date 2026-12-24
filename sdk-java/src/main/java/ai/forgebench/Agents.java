@@ -136,6 +136,14 @@ public final class Agents {
                 sessionHeader(params), true));
     }
 
+    private static String taskPath(String callee, String taskId) {
+        return "/v1/agents/" + Transport.seg(callee) + "/tasks/" + Transport.seg(taskId);
+    }
+
+    private static String resultPath(String taskId) {
+        return "/v1/agents/me/tasks/" + Transport.seg(taskId) + "/result";
+    }
+
     private static String messagePath(String agentId) {
         return "/v1/agents/" + Transport.seg(agentId) + "/run";
     }
@@ -176,7 +184,7 @@ public final class Agents {
         Map<String, String> headers = new HashMap<>();
         String parent = params.parentCallId != null ? params.parentCallId : SERVING_CALL.get();
         headers.put(Trace.PARENT_CALL_HEADER, parent == null || parent.isEmpty() ? null : parent);
-        JsonNode resp = t.request("POST", "/v1/agents/" + callee + "/tasks", params.toBody(),
+        JsonNode resp = t.request("POST", "/v1/agents/" + Transport.seg(callee) + "/tasks", params.toBody(),
                 Map.of("wait", Transport.seconds(params.wait)), headers, params.wait);
         return t.convert(resp, Task.class);
     }
@@ -188,14 +196,14 @@ public final class Agents {
 
     /** Read a task, long-polling up to {@code wait} for it to change. */
     public Task task(String callee, String taskId, Duration wait) {
-        JsonNode resp = t.request("GET", "/v1/agents/" + callee + "/tasks/" + taskId, null,
+        JsonNode resp = t.request("GET", taskPath(callee, taskId), null,
                 Map.of("wait", Transport.seconds(wait)), null, wait);
         return t.convert(resp, Task.class);
     }
 
     /** Cancel a task you opened (A2A {@code CancelTask}). Idempotent. */
     public Task cancel(String callee, String taskId) {
-        return t.convert(t.request("POST", "/v1/agents/" + callee + "/tasks/" + taskId + "/cancel", null, null, null),
+        return t.convert(t.request("POST", taskPath(callee, taskId) + "/cancel", null, null, null),
                 Task.class);
     }
 
@@ -220,7 +228,7 @@ public final class Agents {
 
     /** Finish, pause, or fail a task this agent claimed. */
     public Task reply(String taskId, TaskReply reply) {
-        return t.convert(t.request("POST", "/v1/agents/me/tasks/" + taskId + "/result", reply.toMap(), null, null),
+        return t.convert(t.request("POST", resultPath(taskId), reply.toMap(), null, null),
                 Task.class);
     }
 
@@ -281,7 +289,8 @@ public final class Agents {
             return th;
         });
         long ms = every.toMillis();
-        Runnable beat = () -> t.request("POST", "/v1/agents/me/tasks/" + taskId + "/result", Map.of("state", "working"), null, null);
+        String path = resultPath(taskId);
+        Runnable beat = () -> t.request("POST", path, Map.of("state", "working"), null, null);
         try {
             beat.run();  // at claim, before the handler: tells the door this worker heartbeats
         } catch (ConflictException | NotFoundException | ValidationException e) {

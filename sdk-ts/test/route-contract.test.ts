@@ -119,20 +119,25 @@ function routes() {
   return list.sort((a, b) => a.params - b.params);
 }
 
-function sideOf(method: string, path: string): string {
+const FEATURE_SIDES = ["agent_tasks", "agent_runs"];
+
+function sideOf(method: string, path: string, listed = false): string {
   const route = routes().find((r) => r.method === method && r.pattern.test(path));
   assert.ok(route, `${method} ${path} is not a route the server has`);
-  return route.side;
+  if (!FEATURE_SIDES.includes(route.side)) return route.side;
+  if (listed) return "data";
+  // The stub plane lists no features, so tasks and runs are not there; one already held is read from control.
+  return method === "GET" && !path.endsWith("/next") ? "control" : "not_on_plane";
 }
 
 /** The requests a method made and the local error it raised, if any. */
-async function send(name: string, call: Call, plane: boolean) {
+async function send(name: string, call: Call, plane: boolean, listed = false) {
   const seen: { method: string; url: URL }[] = [];
   let missing = name === "skills.createVersion";
   const fetchMock: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.pathname === "/health" && name !== "health") {
-      return new Response(JSON.stringify({ own_data_plane: plane }), { status: 200 });
+      return new Response(JSON.stringify({ own_data_plane: plane, features: listed ? FEATURE_SIDES : [] }), { status: 200 });
     }
     seen.push({ method: init?.method ?? "GET", url });
     if (missing && url.pathname.endsWith("/skills/resolve")) {
@@ -157,15 +162,15 @@ async function send(name: string, call: Call, plane: boolean) {
 }
 
 for (const [name, calls] of Object.entries(CALLS)) {
-  for (const [i, call] of [calls].flat().entries()) {
-    test(`${name} #${i} goes to the side the route list says`, { skip }, async () => {
+  for (const [i, call, listed] of [calls].flat().flatMap((c, n) => [[n, c, false], [n, c, true]] as const)) {
+    test(`${name} #${i} goes to the side the route list says (features ${listed ? "on" : "off"})`, { skip }, async () => {
       // Without a plane: record which routes the method uses, all of them on the one address.
       const without = await send(name, call, false);
       assert.ok(without.seen.length > 0);
       assert.deepEqual([...new Set(without.seen.map((r) => r.url.host))], ["control.test"]);
-      const sides = without.seen.map((r) => sideOf(r.method, r.url.pathname));
+      const sides = without.seen.map((r) => sideOf(r.method, r.url.pathname, listed));
 
-      const onPlane = await send(name, call, true);
+      const onPlane = await send(name, call, true, listed);
       if (sides.includes("not_on_plane")) {
         assert.ok(onPlane.error instanceof FeatureNotOnDataPlaneError);
         assert.equal(onPlane.seen.length, 0);

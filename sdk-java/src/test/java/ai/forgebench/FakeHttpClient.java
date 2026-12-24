@@ -34,10 +34,18 @@ final class FakeHttpClient extends HttpClient {
     static final class Reply {
         final int status;
         final String body;
+        /** Thrown instead of answering: the request left, and no answer came. */
+        IOException lost;
 
         Reply(int status, String body) {
             this.status = status;
             this.body = body;
+        }
+
+        static Reply lost(IOException error) {
+            Reply reply = new Reply(0, "");
+            reply.lost = error;
+            return reply;
         }
     }
 
@@ -59,6 +67,7 @@ final class FakeHttpClient extends HttpClient {
         requests.add(request);
         Reply r = (request.uri().getPath().equals("/health") ? health : reply).apply(request);
         if (r == null) throw new IOException("no route");
+        if (r.lost != null) throw r.lost;
         HttpHeaders headers = HttpHeaders.of(Map.of(), (k, v) -> true);
         HttpResponse.BodySubscriber<T> subscriber = handler.apply(new HttpResponse.ResponseInfo() {
             @Override public int statusCode() { return r.status; }

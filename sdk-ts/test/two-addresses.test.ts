@@ -5,9 +5,13 @@ import assert from "node:assert/strict";
 
 import {
   BaseUrlRequiredError,
+  ConflictError,
   ControlUrlRequiredError,
   FeatureNotOnDataPlaneError,
   Forgebench,
+  ForgebenchAPIError,
+  InternalServerError,
+  NotFoundError,
   PermissionDeniedError,
   SkillsHook,
   WorkspaceOnDataPlaneError,
@@ -26,7 +30,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 /** Records every request. PLANE says it is a data plane; no other address does. */
-function server(reply: () => Response = () => json({}), health?: () => Response) {
+function server(reply: (url: URL) => Response | Promise<Response> = () => json({}), health?: () => Response) {
   const calls: string[] = [];
   const auth: (string | null)[] = [];
   const fetchMock: typeof fetch = async (input, init) => {
@@ -36,7 +40,7 @@ function server(reply: () => Response = () => json({}), health?: () => Response)
     if (url.pathname === "/health") {
       return health ? health() : json({ status: "ok", own_data_plane: url.host === "plane.internal.test" });
     }
-    return reply();
+    return reply(url);
   };
   return { calls, auth, fetch: fetchMock };
 }
@@ -131,7 +135,9 @@ test("reading a run or task goes to the control plane, which already holds it", 
   const both = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
   await both.runs.retrieve("r1");
   await both.agents.getTask("billing", "t1");
+  // A read asks the address first: a plane that lists the feature would be asked for the run or task itself.
   assert.deepEqual(s.calls.map((c) => c.split("?")[0]), [
+    "GET plane.internal.test/health",
     "GET control.test/v1/runs/r1",
     "GET control.test/v1/agents/billing/tasks/t1",
   ]);
@@ -260,3 +266,512 @@ test("SkillsHook needs no baseUrl", () => {
   new SkillsHook({ apiKey: "sk_test" });
   new SkillsHook({ apiKey: "sk_test", controlUrl: CONTROL });
 });
+
+// Agent tasks on a data plane (FB-2252): sent to a plane only when its /health lists `agent_tasks`.
+
+const TASK = {
+  id: "t1", context_id: "c1", status: { state: "working" }, input: { message: { role: "user", parts: [{ text: "go" }] } },
+  delivery: "pull", created_at: "2026-12-23T00:00:00Z", updated_at: "2026-12-23T00:00:00Z",
+};
+
+const planeHealth = (features: unknown) => () => json({ status: "ok", own_data_plane: true, features });
+
+const tasksServer = (reply: (url: URL) => Response = () => json(TASK)) => server(reply, planeHealth(["agent_tasks"]));
+
+const taskCalls = (forgebench: Forgebench) => [
+  () => forgebench.agents.call("billing", { text: "a prompt" }),
+  () => forgebench.agents.getTask("billing", "t1"),
+  () => forgebench.agents.cancelTask("billing", "t1"),
+  () => forgebench.agents.nextTask(),
+  () => forgebench.agents.reply("t1", { state: "completed" }),
+];
+
+const PLANE_TASK_CALLS = [
+  "GET plane.internal.test/health",
+  "POST plane.internal.test/v1/agents/billing/tasks",
+  "GET plane.internal.test/v1/agents/billing/tasks/t1",
+  "POST plane.internal.test/v1/agents/billing/tasks/t1/cancel",
+  "GET plane.internal.test/v1/agents/me/tasks/next",
+  "POST plane.internal.test/v1/agents/me/tasks/t1/result",
+];
+
+for (const [name, options] of [["with controlUrl", { controlUrl: CONTROL }], ["without", {}]] as const) {
+  test(`agent tasks go to a plane that lists them (${name})`, async () => {
+    const s = tasksServer();
+    const forgebench = client(s, { baseUrl: PLANE, ...options });
+    for (const call of taskCalls(forgebench)) await call();
+    // One keyless question for the whole client, and nothing to the control plane.
+    assert.deepEqual(s.calls, PLANE_TASK_CALLS);
+    assert.equal(s.auth[0], null);
+  });
+}
+
+test("a plane that does not list tasks is sent none", async () => {
+  for (const features of [undefined, [], ["agent_runs"], "agent_tasks"]) {
+    const s = server(() => json(TASK), planeHealth(features));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    for (const call of [
+      () => forgebench.agents.call("billing", { text: "a prompt" }),
+      () => forgebench.agents.cancelTask("billing", "t1"),
+      () => forgebench.agents.nextTask(),
+      () => forgebench.agents.reply("t1", { state: "completed" }),
+      () => forgebench.agents.serve(() => "ok", { maxTasks: 1 }),
+    ]) {
+      await assert.rejects(call(), (e: unknown) =>
+        e instanceof FeatureNotOnDataPlaneError && /turned on .* restarted/.test(e.message));
+    }
+    assert.deepEqual(s.calls, ["GET plane.internal.test/health"]);
+  }
+});
+
+test("runs stay refused on a plane that lists tasks", async () => {
+  const s = tasksServer();
+  const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+  // A run made with runs.create can be turned on there; the one-answer run cannot.
+  const refused = (hint: boolean) => (e: unknown) =>
+    e instanceof FeatureNotOnDataPlaneError && e.message.includes("turned on") === hint;
+  await assert.rejects(forgebench.runs.create({ model: "m", input: {} }), refused(true));
+  await assert.rejects(async () => forgebench.agents.run("a1", { message: "a prompt" }), refused(false));
+  assert.deepEqual(s.calls, ["GET plane.internal.test/health"]);
+});
+
+test("features of an address that is no plane change nothing", async () => {
+  const s = server(() => json(TASK), () => json({ own_data_plane: false, features: ["agent_tasks"] }));
+  const forgebench = client(s, { baseUrl: "https://self-hosted.test", controlUrl: CONTROL });
+  await forgebench.agents.call("billing", { text: "hi" });
+  await forgebench.agents.getTask("billing", "t1");
+  assert.deepEqual(s.calls, [
+    "GET self-hosted.test/health",
+    "POST self-hosted.test/v1/agents/billing/tasks",
+    "GET control.test/v1/agents/billing/tasks/t1",
+  ]);
+});
+
+for (const [name, baseUrl, host] of [["hosted", undefined, "api.forgebench.ai"], ["http", "http://localhost:8000", "localhost:8000"]] as const) {
+  test(`tasks without a plane send what they sent before (${name})`, async () => {
+    const s = server(() => json(TASK));
+    const forgebench = client(s, { baseUrl });
+    for (const call of taskCalls(forgebench)) await call();
+    assert.deepEqual(s.calls, PLANE_TASK_CALLS.slice(1).map((c) => c.replace("plane.internal.test", host)));
+  });
+}
+
+const notOnThePlane = (status: number, body: unknown) => (url: URL) =>
+  url.host === "plane.internal.test" ? json(body, status) : json({ ...TASK, status: { state: "completed" } });
+
+const HELD_READ = [
+  "GET plane.internal.test/health",
+  "GET plane.internal.test/v1/agents/billing/tasks/t1",
+  "GET control.test/v1/agents/billing/tasks/t1",
+];
+
+for (const [name, status, body] of [
+  ["not found", 404, { detail: "task not found" }],
+  ["not turned on", 403, { detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }],
+] as const) {
+  test(`a task the plane does not hold is read from the control plane (${name})`, async () => {
+    const s = tasksServer(notOnThePlane(status, body));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    const task = await forgebench.agents.getTask("billing", "t1", { wait: 5 });
+    assert.equal(task.status.state, "completed");
+    assert.deepEqual(s.calls, HELD_READ);
+  });
+}
+
+test("another refused task read is not resent to the control plane", async () => {
+  for (const [status, body] of [
+    [401, { detail: "no" }],
+    [403, { detail: { code: "not_permitted", message: "no" } }],
+    [500, { detail: "no" }],
+  ] as const) {
+    const s = tasksServer(() => json(body, status));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await assert.rejects(forgebench.agents.getTask("billing", "t1"), (e: unknown) =>
+      e instanceof ForgebenchAPIError && e.status === status);
+    assert.deepEqual(s.calls, HELD_READ.slice(0, 2));
+  }
+});
+
+test("a missing task without controlUrl is not found", async () => {
+  const s = tasksServer(() => json({ detail: "task not found" }, 404));
+  await assert.rejects(client(s, { baseUrl: PLANE }).agents.getTask("billing", "t1"), NotFoundError);
+  assert.deepEqual(s.calls, HELD_READ.slice(0, 2));
+});
+
+test("a refused new task or cancel is never resent to the control plane", async () => {
+  for (const status of [403, 404]) {
+    const s = tasksServer(() => json({ detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }, status));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await assert.rejects(forgebench.agents.call("billing", { text: "a prompt" }), ForgebenchAPIError);
+    await assert.rejects(forgebench.agents.cancelTask("billing", "t1"), ForgebenchAPIError);
+    assert.deepEqual(s.calls, [PLANE_TASK_CALLS[0], PLANE_TASK_CALLS[1], PLANE_TASK_CALLS[3]]);
+  }
+});
+
+for (const [status, code, type] of [
+  [403, "agent_tasks_stopped", PermissionDeniedError],
+  [503, "agent_tasks_recovering", InternalServerError],
+  [409, "agent_task_storage_full", ConflictError],
+  [409, "push_delivery_not_on_data_plane", ConflictError],
+] as const) {
+  test(`a plane refusal of a new task reaches the caller and is sent once (${code})`, async () => {
+    const s = tasksServer(
+      () => new Response(JSON.stringify({ detail: { code, message: "no" } }), { status, headers: { "retry-after": "60" } }),
+    );
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL, maxRetries: 2 });
+    await assert.rejects(forgebench.agents.call("billing", { text: "hi" }), (e: unknown) =>
+      e instanceof type && e.code === code);
+    assert.deepEqual(s.calls, PLANE_TASK_CALLS.slice(0, 2));
+  });
+}
+
+test("a worker stops on a refused claim", async () => {
+  const s = tasksServer(() => json({ detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }, 403));
+  const forgebench = client(s, { baseUrl: PLANE, maxRetries: 2 });
+  await assert.rejects(forgebench.agents.serve(() => "ok", { maxTasks: 3 }), (e: unknown) =>
+    e instanceof PermissionDeniedError && e.code === "feature_not_on_data_plane");
+  assert.deepEqual(s.calls, ["GET plane.internal.test/health", "GET plane.internal.test/v1/agents/me/tasks/next"]);
+});
+
+test("a failed check sends tasks to baseUrl, once per call, and asks again", async () => {
+  const answers = [() => json({}, 503), () => json({}, 503)];
+  const s = server(() => json(TASK), () => (answers.shift() ?? planeHealth(["agent_tasks"]))());
+  const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+  await forgebench.agents.call("billing", { text: "hi" });
+  await forgebench.agents.getTask("billing", "t1");
+  await forgebench.agents.getTask("billing", "t1");
+  assert.deepEqual(s.calls, [
+    "GET plane.internal.test/health",
+    "POST plane.internal.test/v1/agents/billing/tasks",
+    "GET plane.internal.test/health",
+    "GET plane.internal.test/v1/agents/billing/tasks/t1",
+    "GET plane.internal.test/health",
+    "GET plane.internal.test/v1/agents/billing/tasks/t1",
+  ]);
+});
+
+for (const status of [429, 503]) {
+  test(`while the check fails a task the plane holds is read there only (${status})`, async () => {
+    const s = server(
+      (url) => (url.host === "control.test" ? json({ detail: "task not found" }, 404) : json(TASK)),
+      () => json({}, status),
+    );
+    const task = await client(s, { baseUrl: PLANE, controlUrl: CONTROL }).agents.getTask("billing", "t1");
+    assert.equal(task.id, "t1");
+    assert.deepEqual(s.calls, HELD_READ.slice(0, 2));
+  });
+}
+
+test("while the check fails a task the plane does not hold is read from the control plane", async () => {
+  for (const [status, body] of [
+    [404, { detail: "task not found" }],
+    [403, { detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }],
+  ] as const) {
+    const s = server(notOnThePlane(status, body), () => json({}, 503));
+    const task = await client(s, { baseUrl: PLANE, controlUrl: CONTROL }).agents.getTask("billing", "t1");
+    assert.equal(task.status.state, "completed");
+    assert.deepEqual(s.calls, HELD_READ);
+  }
+});
+
+for (const [name, status, body, type, words] of [
+  ["404", 404, { detail: "task not found" }, NotFoundError, /task not found/],
+  ["403", 403, { detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }, PermissionDeniedError, /Not turned on/],
+] as const) {
+  test(`the plane answers when the control plane has no copy (${name})`, async () => {
+    for (const how of ["unreachable", 401, 404, 500] as const) {
+      const s = tasksServer((url) => {
+        if (url.host === "plane.internal.test") return json(body, status);
+        if (how === "unreachable") throw new Error("no route");
+        return json({ detail: "control's words" }, how);
+      });
+      const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+      await assert.rejects(forgebench.agents.getTask("billing", "t1"), (e: unknown) =>
+        e instanceof type && words.test(e.message));
+      assert.deepEqual(s.calls, HELD_READ);
+    }
+  });
+}
+
+test("a task read sent to the control plane is not sent twice", async () => {
+  for (const plane of [true, false]) {
+    const s = server(() => json({ detail: "task not found" }, 404), () => json({ own_data_plane: plane }));
+    await assert.rejects(client(s, { baseUrl: PLANE, controlUrl: CONTROL }).agents.getTask("billing", "t1"), NotFoundError);
+    assert.deepEqual(s.calls, [HELD_READ[0], HELD_READ[2]]);
+  }
+});
+
+test("a check that answers while a read is out does not lose the task", async () => {
+  // The first check fails, so the read goes to baseUrl; a second call's check succeeds before the answer is in.
+  for (const plane of [true, false]) {
+    const answers = [() => json({}, 503)];
+    const health = () => (answers.shift() ?? (() => json({ own_data_plane: plane })))();
+    const s = server(async (url): Promise<Response> => {
+      if (url.host === "control.test") return json(TASK);
+      await forgebench.agents.getTask("billing", "t2");
+      return json({ detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }, 403);
+    }, health);
+    const forgebench: Forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    assert.equal((await forgebench.agents.getTask("billing", "t1")).id, "t1");
+    assert.deepEqual(s.calls.map((c) => c.split("?")[0]), [
+      HELD_READ[0],
+      HELD_READ[1],
+      HELD_READ[0],
+      "GET control.test/v1/agents/billing/tasks/t2",
+      HELD_READ[2],
+    ]);
+  }
+});
+
+// Agent runs on a data plane (FB-2267): sent to a plane only when its /health lists `agent_runs`.
+
+const RUN = { id: "r1", status: "succeeded", model: "m" };
+
+const runsServer = (reply: (url: URL) => Response = () => json(RUN)) => server(reply, planeHealth(["agent_runs"]));
+
+const runCalls = (forgebench: Forgebench) => [
+  () => forgebench.runs.create({ model: "m", input: { secret: 1 } }),
+  () => forgebench.runs.retrieve("r1"),
+  () => forgebench.runs.waitForCompletion("r1"),
+];
+
+const PLANE_RUN_CALLS = [
+  "GET plane.internal.test/health",
+  "POST plane.internal.test/v1/runs",
+  "GET plane.internal.test/v1/runs/r1",
+  "GET plane.internal.test/v1/runs/r1",
+];
+
+for (const [name, options] of [["with controlUrl", { controlUrl: CONTROL }], ["without", {}]] as const) {
+  test(`agent runs go to a plane that lists them (${name})`, async () => {
+    const s = runsServer();
+    const forgebench = client(s, { baseUrl: PLANE, ...options });
+    for (const call of runCalls(forgebench)) await call();
+    // One keyless question for the whole client, and no run to the control plane.
+    assert.deepEqual(s.calls, PLANE_RUN_CALLS);
+    assert.equal(s.auth[0], null);
+  });
+}
+
+test("a pinned run and a one-answer run stay refused on a plane that lists runs", async () => {
+  const s = runsServer();
+  const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+  await assert.rejects(
+    forgebench.runs.create({ deployment_id: "d1", deployment_version_id: "v1", input: { secret: 1 } } as never),
+    FeatureNotOnDataPlaneError,
+  );
+  await assert.rejects(async () => forgebench.agents.run("a1", { message: "a prompt" }), FeatureNotOnDataPlaneError);
+  await assert.rejects(forgebench.agents.call("billing", { text: "a prompt" }), FeatureNotOnDataPlaneError);
+  assert.deepEqual(s.calls, ["GET plane.internal.test/health"]);
+});
+
+test("a plane that does not list runs is sent none", async () => {
+  for (const features of [undefined, [], ["agent_tasks"], "agent_runs"]) {
+    const s = server(() => json(RUN), planeHealth(features));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await assert.rejects(forgebench.runs.create({ model: "m", input: { secret: 1 } }), (e: unknown) =>
+      e instanceof FeatureNotOnDataPlaneError && /turned on .* restarted/.test(e.message));
+    assert.deepEqual(s.calls, ["GET plane.internal.test/health"]);
+  }
+});
+
+// What a run may already have done when the answer is lost or bad: none of these sends it again.
+for (const failure of ["reset", 408, 425, 500, 502, 503, 504] as const) {
+  test(`a run is never resent (${failure})`, async () => {
+    const s = runsServer(() => {
+      if (failure === "reset") throw Object.assign(new TypeError("fetch failed"), { cause: { code: "ECONNRESET" } });
+      return new Response(JSON.stringify({ detail: "no" }), { status: failure, headers: { "retry-after": "0" } });
+    });
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL, maxRetries: 2 });
+    await assert.rejects(forgebench.runs.create({ model: "m", input: { q: 1 } }));
+    assert.deepEqual(s.calls, PLANE_RUN_CALLS.slice(0, 2));
+  });
+}
+
+test("a run that outlives the request timeout is not resent", async () => {
+  const s = runsServer();
+  const posted: string[] = [];
+  const slow: typeof fetch = (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/health") return s.fetch(input, init);
+    posted.push(`${init?.method} ${url.host}${url.pathname}`);
+    return new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
+  };
+  const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL, maxRetries: 2, timeoutMs: 20, fetch: slow });
+  await assert.rejects(forgebench.runs.create({ model: "m", input: { q: 1 } }), /timed out/);
+  assert.deepEqual(posted, ["POST plane.internal.test/v1/runs"]);
+});
+
+const HELD_RUN_READ = [
+  "GET plane.internal.test/health",
+  "GET plane.internal.test/v1/runs/r1",
+  "GET control.test/v1/runs/r1",
+];
+
+const runNotOnThePlane = (status: number, body: unknown) => (url: URL) =>
+  url.host === "plane.internal.test" ? json(body, status) : json(RUN);
+
+for (const [name, status, body] of [
+  ["not found", 404, { detail: "run not found" }],
+  ["not turned on", 403, { detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }],
+] as const) {
+  test(`a run the plane does not hold is read from the control plane (${name})`, async () => {
+    const s = runsServer(runNotOnThePlane(status, body));
+    const run = await client(s, { baseUrl: PLANE, controlUrl: CONTROL }).runs.retrieve("r1");
+    assert.equal(run.status, "succeeded");
+    assert.deepEqual(s.calls, HELD_RUN_READ);
+  });
+}
+
+test("another refused run read is not resent to the control plane", async () => {
+  for (const status of [401, 403, 500]) {
+    const s = runsServer(() => json({ detail: "not permitted to read this run" }, status));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await assert.rejects(forgebench.runs.retrieve("r1"), (e: unknown) =>
+      e instanceof ForgebenchAPIError && e.status === status);
+    assert.deepEqual(s.calls, HELD_RUN_READ.slice(0, 2));
+  }
+});
+
+for (const status of [429, 503]) {
+  test(`while the check fails a run is read from the address it was sent to (${status})`, async () => {
+    const s = server(() => json(RUN), () => json({}, status));
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await forgebench.runs.create({ model: "m", input: { secret: 1 } });
+    await forgebench.runs.retrieve("r1");
+    assert.deepEqual(s.calls, [
+      "GET plane.internal.test/health",
+      "POST plane.internal.test/v1/runs",
+      "GET plane.internal.test/health",
+      "GET plane.internal.test/v1/runs/r1",
+    ]);
+  });
+}
+
+test("features of an address that is no plane change nothing for runs", async () => {
+  const s = server(() => json(RUN), () => json({ own_data_plane: false, features: ["agent_runs"] }));
+  const forgebench = client(s, { baseUrl: "https://self-hosted.test", controlUrl: CONTROL });
+  await forgebench.runs.create({ model: "m", input: { q: 1 } });
+  await forgebench.runs.retrieve("r1");
+  assert.deepEqual(s.calls, [
+    "GET self-hosted.test/health",
+    "POST self-hosted.test/v1/runs",
+    "GET control.test/v1/runs/r1",
+  ]);
+});
+
+for (const [name, baseUrl, host] of [["hosted", undefined, "api.forgebench.ai"], ["http", "http://localhost:8000", "localhost:8000"]] as const) {
+  test(`runs without a plane send what they sent before (${name})`, async () => {
+    const s = server(() => json(RUN));
+    const forgebench = client(s, { baseUrl });
+    for (const call of runCalls(forgebench)) await call();
+    assert.deepEqual(s.calls, PLANE_RUN_CALLS.slice(1).map((c) => c.replace("plane.internal.test", host)));
+  });
+}
+
+test("a check that answers while a run read is out does not lose the run", async () => {
+  // The first check fails, so the read goes to baseUrl; a second call's check succeeds before the answer is in.
+  for (const plane of [true, false]) {
+    for (const [status, body] of [
+      [404, { detail: "run not found" }],
+      [403, { detail: { code: "feature_not_on_data_plane", message: "Not turned on." } }],
+    ] as const) {
+      const answers = [() => json({}, 503)];
+      const health = () => (answers.shift() ?? (() => json({ own_data_plane: plane })))();
+      const s = server(async (url): Promise<Response> => {
+        if (url.host === "control.test") return json(RUN);
+        await forgebench.runs.retrieve("r2");
+        return json(body, status);
+      }, health);
+      const forgebench: Forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+      assert.equal((await forgebench.runs.retrieve("r1")).id, "r1");
+      assert.deepEqual(s.calls, [
+        HELD_RUN_READ[0],
+        HELD_RUN_READ[1],
+        HELD_RUN_READ[0],
+        "GET control.test/v1/runs/r2",
+        HELD_RUN_READ[2],
+      ]);
+    }
+  }
+});
+
+// A /health that is not answered with 200 and a JSON object says nothing about the address.
+
+for (const [name, status, text] of [
+  ["204", 204, null],
+  ["301", 301, null],
+  ["401", 401, null],
+  ["403", 403, null],
+  ["404", 404, null],
+  ["login page", 200, "<html>Sign in</html>"],
+  ["not an object", 200, "[]"],
+] as const) {
+  test(`a plane whose health is refused is still sent its runs and tasks (${name})`, async () => {
+    const s = server(
+      (url) => json(url.pathname.includes("/tasks/") ? TASK : RUN),
+      () => new Response(text, { status }),
+    );
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await forgebench.runs.create({ model: "m", input: { secret: 1 } });
+    await forgebench.runs.retrieve("r1");
+    await forgebench.runs.retrieve("r1");
+    await forgebench.agents.getTask("billing", "t1");
+    // Asked once: not again until the wait is over.
+    assert.deepEqual(s.calls, [
+      "GET plane.internal.test/health",
+      "POST plane.internal.test/v1/runs",
+      "GET plane.internal.test/v1/runs/r1",
+      "GET plane.internal.test/v1/runs/r1",
+      "GET plane.internal.test/v1/agents/billing/tasks/t1",
+    ]);
+  });
+}
+
+test("an address whose health is never found keeps working", async () => {
+  const s = server(
+    (url) => (url.host === "self-hosted.test" && url.pathname === "/v1/runs/r1" ? json({ detail: "Not Found" }, 404) : json(RUN)),
+    () => json({}, 404),
+  );
+  const forgebench = client(s, { baseUrl: "https://self-hosted.test", controlUrl: CONTROL });
+  assert.equal((await forgebench.runs.retrieve("r1")).id, "r1");
+  await forgebench.environments.list();
+  assert.deepEqual(s.calls, [
+    "GET self-hosted.test/health",
+    "GET self-hosted.test/v1/runs/r1",
+    "GET control.test/v1/runs/r1",
+    "GET control.test/v1/environments",
+  ]);
+  const alone = server(() => json({}), () => json({}, 404));
+  const one = client(alone, { baseUrl: "https://self-hosted.test" });
+  await one.environments.list();
+  await one.environments.list();
+  assert.deepEqual(alone.calls, [
+    "GET self-hosted.test/health",
+    "GET self-hosted.test/v1/environments",
+    "GET self-hosted.test/v1/environments",
+  ]);
+});
+
+for (const [name, refused] of [
+  ["404", () => json({}, 404)],
+  ["login page", () => new Response("<html>Sign in</html>", { status: 200 })],
+] as const) {
+  test(`a refused health is asked again after the wait (${name})`, async (t) => {
+    const answers = [refused];
+    const s = server(() => json(RUN), () => (answers.shift() ?? planeHealth(["agent_runs"]))());
+    const forgebench = client(s, { baseUrl: PLANE, controlUrl: CONTROL });
+    await forgebench.runs.retrieve("r1");
+    await forgebench.runs.retrieve("r1");
+    const later = Date.now() + 61_000;
+    t.mock.method(Date, "now", () => later);
+    await forgebench.runs.retrieve("r1");
+    assert.deepEqual(s.calls, [
+      "GET plane.internal.test/health",
+      "GET plane.internal.test/v1/runs/r1",
+      "GET plane.internal.test/v1/runs/r1",
+      "GET plane.internal.test/health",
+      "GET plane.internal.test/v1/runs/r1",
+    ]);
+  });
+}
