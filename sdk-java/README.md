@@ -257,6 +257,12 @@ System.out.println(run.getStatus() + " " + run.getOutput());
 
 `client.runs()` has `create`, `get` and `waitFor` for runs directly.
 
+### Who the end user of a chat is
+
+For agents that answer chats on your own deployment, your backend signs who is chatting. The Java SDK
+does not do that: signing chats needs the [Python](../sdk-py/README.md#who-the-end-user-of-a-chat-is) or
+[TypeScript](../sdk-ts/README.md#who-the-end-user-of-a-chat-is) SDK.
+
 ### Account
 
 ```java
