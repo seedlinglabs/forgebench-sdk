@@ -911,13 +911,13 @@ class VoicePolicy:
         return self._t.request("GET", "/v1/voice/policy")
 
     def update(self, **fields: Any) -> Dict[str, Any]:
-        """Replace the voice policy (admin). Fields: ``disclosure_mode``
+        """Save the voice policy (admin). Fields: ``disclosure_mode``
         (``log`` | ``enforce`` | ``inject``), ``disclosure_phrases``,
         ``inject_text``, ``default_language``, ``marking_required``,
         ``marking_min_level``, ``transcript_guardrails``,
         ``voice_assets_required_for``, ``voice_trace_content`` (default off:
         when on, gateway transcripts/TTS text AND customer telemetry content
-        are recorded). Omitted fields reset to defaults. ``update(**get())``
+        are recorded). Omitted fields keep their stored values. ``update(**get())``
         works: the read-only ``updated_at`` is dropped."""
         return self._t.request("PUT", "/v1/voice/policy", json_body=_policy_body(fields))
 
@@ -1037,13 +1037,23 @@ class Runs:
         self,
         *,
         agent_id: Optional[str] = None,
+        deployment_id: Optional[str] = None,
+        deployment_version_id: Optional[str] = None,
         model: str = "mock-gpt",
         input: Optional[Dict[str, Any]] = None,
     ) -> Run:
         body: Dict[str, Any] = {"model": model, "input": input or {}}
         if agent_id is not None:
             body["agent_id"] = agent_id
-        data = self._t.request("POST", "/v1/runs", json_body=body)
+        if deployment_id is not None:
+            body["deployment_id"] = deployment_id
+        path = "/v1/runs"
+        if deployment_version_id is not None:
+            if deployment_id is None:
+                raise ValueError("deployment_version_id requires deployment_id")
+            body["deployment_version_id"] = deployment_version_id
+            path = "/v1/runs/pinned"
+        data = self._t.request("POST", path, json_body=body)
         return Run.from_dict(data)
 
     def get(self, run_id: str) -> Run:

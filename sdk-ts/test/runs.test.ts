@@ -6,6 +6,35 @@ const json = (status: string) => new Response(JSON.stringify({
   id: "retained-run", status, model: "mock-gpt", input: {},
 }), { headers: { "content-type": "application/json" } });
 
+test("deployment run carries its selection and retains the admitted version", async () => {
+  const deployment = "11111111-1111-4111-8111-111111111111";
+  const version = "22222222-2222-4222-8222-222222222222";
+  const fetchMock: typeof fetch = async (_input, init) => {
+    assert.equal(init?.method, "POST");
+    assert.ok(init && typeof init.body === "string");
+    const body: unknown = JSON.parse(init.body);
+    assert.deepEqual(body, { deployment_id: deployment, input: { message: "hello" } });
+    return new Response(JSON.stringify({ id: "run", status: "queued", model: "mock-gpt", deployment_version_id: version }), {
+      status: 202, headers: { "content-type": "application/json" },
+    });
+  };
+  const client = new Forgebench({ apiKey: "fixture", fetch: fetchMock, maxRetries: 0 });
+  const run = await client.runs.create({ deployment_id: deployment, input: { message: "hello" } });
+  assert.equal(run.deployment_version_id, version);
+});
+
+test("an explicit release uses the pinned endpoint, including against an older server", async () => {
+  const paths: string[] = [];
+  const fetchMock: typeof fetch = async (url, init) => {
+    paths.push(new URL(String(url)).pathname);
+    assert.equal(JSON.parse(String(init?.body)).deployment_version_id, "release-1");
+    return new Response("unsupported", { status: 404 });
+  };
+  const client = new Forgebench({ apiKey: "fixture", fetch: fetchMock, maxRetries: 0 });
+  await assert.rejects(client.runs.create({ deployment_id: "service", deployment_version_id: "release-1" }));
+  assert.deepEqual(paths, ["/v1/runs/pinned"]);
+});
+
 test("default run polling survives past two minutes", async (t) => {
   let now = 0;
   let polls = 0;

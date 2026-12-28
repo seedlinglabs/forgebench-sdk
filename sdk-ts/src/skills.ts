@@ -33,7 +33,9 @@
  */
 
 import { DEFAULT_BASE_URL } from "./http.js";
+import { envVar, Addresses } from "./planes.js";
 import { ForgebenchError } from "./errors.js";
+import { installTrust } from "./trust.js";
 
 export const SKILLS_HEADER = "X-Forgebench-Skills";
 export const SIGNATURE_HEADER = "X-Forgebench-Signature";
@@ -77,9 +79,12 @@ export class SkillsUnavailableError extends ForgebenchError {}
 export class WebhookVerificationError extends ForgebenchError {}
 
 export interface SkillsHookOptions {
-  /** The agent's own key (reads only that agent's manifest), or a member key with `agentId`. */
-  apiKey: string;
+  /** The agent's own key (reads only that agent's manifest), or a member key with `agentId`. `FORGEBENCH_API_KEY`. */
+  apiKey?: string;
+  /** Where the app talks. `FORGEBENCH_BASE_URL`, default https://api.forgebench.ai. */
   baseUrl?: string;
+  /** The control plane, which serves the manifest, when `baseUrl` is a data plane. `FORGEBENCH_CONTROL_URL`. */
+  controlUrl?: string;
   agentId?: string;
   /** How long a manifest is used before re-checking it (default 60000). */
   refreshMs?: number;
@@ -99,7 +104,7 @@ type CreateFn = (body: { messages: HookMessage[] } & Record<string, unknown>, op
 
 export class SkillsHook {
   private readonly apiKey: string;
-  private readonly baseUrl: string;
+  private readonly addresses: Addresses;
   private readonly agentId?: string;
   private readonly refreshMs: number;
   private readonly fetchImpl: typeof fetch;
@@ -107,14 +112,20 @@ export class SkillsHook {
   private cached: SkillManifest | null = null;
   private checkedAt: number | null = null;
 
-  constructor(options: SkillsHookOptions) {
-    if (!options.apiKey) throw new Error("SkillsHook: `apiKey` is required.");
-    this.apiKey = options.apiKey;
-    this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
+  constructor(options: SkillsHookOptions = {}) {
+    const apiKey = options.apiKey ?? envVar("FORGEBENCH_API_KEY");
+    if (!apiKey) throw new Error("SkillsHook: `apiKey` (or FORGEBENCH_API_KEY) is required.");
+    this.apiKey = apiKey;
     this.agentId = options.agentId;
     this.refreshMs = options.refreshMs ?? 60_000;
+    if (!options.fetch) installTrust();
     this.fetchImpl = options.fetch ?? fetch.bind(globalThis);
     this.now = options.now ?? Date.now;
+    this.addresses = new Addresses(
+      options.baseUrl || envVar("FORGEBENCH_BASE_URL") || DEFAULT_BASE_URL,
+      options.controlUrl || envVar("FORGEBENCH_CONTROL_URL"),
+      this.fetchImpl,
+    );
   }
 
   /** The current manifest, re-checked with the server when stale. */
@@ -124,9 +135,10 @@ export class SkillsHook {
     const headers: Record<string, string> = { Authorization: `Bearer ${this.apiKey}` };
     if (this.cached) headers["If-None-Match"] = this.cached.etag;
     const query = this.agentId ? `?agent_id=${encodeURIComponent(this.agentId)}` : "";
+    const url = await this.addresses.resolve("/v1/skills/agent-manifest");
     let res: Response;
     try {
-      res = await this.fetchImpl(`${this.baseUrl}/v1/skills/agent-manifest${query}`, { headers });
+      res = await this.fetchImpl(`${url}${query}`, { headers, redirect: "manual" });
     } catch (err) {
       return this.staleOrThrow(`could not reach Forgebench: ${(err as Error).message}`);
     }

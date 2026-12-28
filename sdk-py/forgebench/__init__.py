@@ -30,6 +30,9 @@ from ._exceptions import (
     BudgetExceededError,
     TokenCapExceededError,
     ConflictError,
+    BaseURLRequiredError,
+    ControlURLRequiredError,
+    FeatureNotOnDataPlaneError,
     NotFoundError,
     PermissionDeniedError,
     RateLimitError,
@@ -38,6 +41,7 @@ from ._exceptions import (
     ForgebenchConnectionError,
     ForgebenchError,
     ValidationError,
+    WorkspaceOnDataPlaneError,
 )
 from .types import (
     Agent,
@@ -59,6 +63,7 @@ from .types import (
     WhoAmI,
     message_parts,
 )
+from .frameworks import AgentConnection
 from .version import __version__
 
 __all__ = [
@@ -71,6 +76,7 @@ __all__ = [
     "WebhookVerificationError",
     "verify_webhook",
     "__version__",
+    "AgentConnection",
     # clients
     "Forgebench",
     "AsyncForgebench",
@@ -115,6 +121,10 @@ __all__ = [
     "APIError",
     "AuthenticationError",
     "PermissionDeniedError",
+    "WorkspaceOnDataPlaneError",
+    "BaseURLRequiredError",
+    "ControlURLRequiredError",
+    "FeatureNotOnDataPlaneError",
     "NotFoundError",
     "BudgetExceededError",
     "TokenCapExceededError",

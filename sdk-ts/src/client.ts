@@ -25,6 +25,7 @@
  */
 
 import { Transport } from "./http.js";
+import { envVar, requireBaseUrl } from "./planes.js";
 import type { Health, WhoAmI } from "./types.js";
 import { ChatResource } from "./resources/chat.js";
 import { AgentsResource } from "./resources/agents.js";
@@ -55,9 +56,17 @@ import { VERSION } from "./version.js";
 const TRACING_TIMEOUT_MS = 10_000;
 
 export interface ForgebenchOptions {
-  /** Control-plane base URL (default https://api.forgebench.ai). */
+  /**
+   * Where the app talks: model calls, tools and traces. The control plane, or your data plane if the workspace has
+   * one. `FORGEBENCH_BASE_URL`, default https://api.forgebench.ai.
+   */
   baseUrl?: string;
-  /** API key secret (`sk_...`) — programmatic/server-side use. */
+  /**
+   * The control plane, for the methods only it serves (agents, keys, audit, workflows ...) when `baseUrl` is a
+   * data plane. `FORGEBENCH_CONTROL_URL`; unset, they go to `baseUrl`.
+   */
+  controlUrl?: string;
+  /** API key secret (`sk_...`) — programmatic/server-side use. `FORGEBENCH_API_KEY`. */
   apiKey?: string;
   /**
    * Control-plane session JWT (minted by the OIDC callback) — human/console
@@ -108,13 +117,18 @@ export class Forgebench {
   private readonly transport: Transport;
   private readonly tracer: Tracer;
 
-  constructor(options: ForgebenchOptions) {
-    const token = options.apiKey ?? options.token;
+  constructor(options: ForgebenchOptions = {}) {
+    // The environment never replaces a session token the caller passed.
+    const apiKey = options.apiKey ?? (options.token ? undefined : envVar("FORGEBENCH_API_KEY"));
+    const token = apiKey ?? options.token;
     if (!token) {
-      throw new Error("Forgebench: one of `apiKey` or `token` is required.");
+      throw new Error("Forgebench: one of `apiKey` (or FORGEBENCH_API_KEY) or `token` is required.");
     }
+    const baseUrl = options.baseUrl || envVar("FORGEBENCH_BASE_URL");
+    requireBaseUrl(baseUrl, options.controlUrl);
     this.transport = new Transport({
-      baseUrl: options.baseUrl,
+      baseUrl,
+      controlUrl: options.controlUrl || envVar("FORGEBENCH_CONTROL_URL"),
       token,
       timeoutMs: options.timeoutMs,
       maxRetries: options.maxRetries,
@@ -139,7 +153,7 @@ export class Forgebench {
     this.tracer = new Tracer(
       // The server takes steps only with an API key (403 for a console session JWT), so a
       // `token`-only client does not trace unless asked to.
-      resolveTracingConfig(options.apiKey ? options.tracing : { ...options.tracing, enabled: options.tracing?.enabled ?? false }),
+      resolveTracingConfig(apiKey ? options.tracing : { ...options.tracing, enabled: options.tracing?.enabled ?? false }),
       (payload) =>
         // Re-sending a batch is harmless (steps are stored by id), so a transient
         // 5xx or dropped connection is retried rather than losing steps.
@@ -151,7 +165,7 @@ export class Forgebench {
         }),
       { name: "forgebench-typescript", version: VERSION },
     );
-    if (this.tracer.config.enabled) registerDefaultTracer(this.tracer, `${options.baseUrl ?? ""}\n${token}`);
+    if (this.tracer.config.enabled) registerDefaultTracer(this.tracer, `${baseUrl ?? ""}\n${token}`);
     this.chat = new ChatResource(this.transport, this.tracer);
   }
 

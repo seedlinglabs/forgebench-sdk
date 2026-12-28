@@ -9,6 +9,7 @@ public final class Run {
     private String status;
     private String model;
     private String agentId;
+    private String deploymentVersionId;
     private Map<String, Object> input = new LinkedHashMap<>();
     private Map<String, Object> output;
     private String error;
@@ -19,6 +20,7 @@ public final class Run {
     public String getId() { return id; }
     public String getStatus() { return status; }
     public String getModel() { return model; }
+    public String getDeploymentVersionId() { return deploymentVersionId; }
     public String getAgentId() { return agentId; }
     public Map<String, Object> getInput() { return input; }
     public Map<String, Object> getOutput() { return output; }

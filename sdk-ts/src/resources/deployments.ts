@@ -13,6 +13,13 @@ export class DeploymentsResource {
     return this.transport.request<DeploymentInfo>(BASE, { method: "POST", body });
   }
 
+  async setVersionPolicy(deploymentId: string, allowHistoricalVersions: boolean): Promise<DeploymentInfo> {
+    return this.transport.request<DeploymentInfo>(
+      `${BASE}/${encodeURIComponent(deploymentId)}/version-policy`,
+      { method: "PUT", body: { allow_historical_versions: allowHistoricalVersions } },
+    );
+  }
+
   /** List the tenant's deployments. */
   async list(): Promise<DeploymentInfo[]> {
     return this.transport.request<DeploymentInfo[]>(BASE, { method: "GET" });

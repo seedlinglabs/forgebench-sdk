@@ -23,7 +23,7 @@ export class VoicePolicyResource {
   }
 
   /**
-   * Replace the policy. Omitted fields reset to their defaults. `update(await get())`
+   * Save the policy. Omitted fields keep their stored values. `update(await get())`
    * works: the read-only `updated_at` is dropped.
    */
   async update(body: VoicePolicyUpdate & { updated_at?: unknown }): Promise<VoicePolicy> {

@@ -1,0 +1,13 @@
+{
+ "_doc": "UTF-8 wire chunks and decoded events. Intentional parser differences are explicit: on multi-line data, TypeScript joins event lines and the current line-oriented Python and Java readers skip split JSON. error is the required typed stream error code.",
+ "version": 1,
+ "cases": [
+  {"id": "split-chunks", "chunks": ["da", "ta: {\"text\":", "\"東京\"}\r", "\n\r\n", "data: [DO", "NE]\r\n\r\n"], "require_terminal": true, "events": [{"text": "東京"}]},
+  {"id": "multi-line-data", "chunks": ["data: {\n", "data: \"text\": \"hello\"\n", "data: }\n\n", "data: [DONE]\n\n"], "require_terminal": true, "events": [{"text": "hello"}], "line_reader_events": []},
+  {"id": "keepalive-comments", "chunks": [":keepalive\n\n", ": heartbeat\ndata: {\"index\":1}\n\n", "data: {\"type\":\"agent.run.completed\"}\n\n"], "require_terminal": true, "events": [{"index": 1}, {"type": "agent.run.completed"}]},
+  {"id": "done-sentinel", "chunks": ["data: {\"index\":1}\n\ndata: [DONE]\n\n"], "require_terminal": true, "events": [{"index": 1}]},
+  {"id": "required-terminal-missing", "chunks": ["data: {\"index\":1}\n\n"], "require_terminal": true, "events": [{"index": 1}], "error": "stream_truncated"},
+  {"id": "optional-terminal-missing", "chunks": ["data: {\"index\":1}\n\n"], "require_terminal": false, "events": [{"index": 1}]},
+  {"id": "inline-error", "chunks": ["data: {\"index\":1}\n\n", "event: er", "ror\ndata: {\"error\":{\"message\":\"stream interrupted\",\"code\":\"upstream_error\"}}\n\n"], "require_terminal": true, "events": [{"index": 1}], "error": "upstream_error", "message": "stream interrupted"}
+ ]
+}

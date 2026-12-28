@@ -204,6 +204,9 @@ public final class AsyncForgebench implements AutoCloseable {
 
         public CompletableFuture<Run> create(Map<String, ?> input) { return async(() -> sync.runs().create(input)); }
         public CompletableFuture<Run> create(String agentId, Map<String, ?> input, String model) { return async(() -> sync.runs().create(agentId, input, model)); }
+        public CompletableFuture<Run> createPinned(String deploymentId, String versionId, Map<String, ?> input) {
+            return async(() -> sync.runs().createPinned(deploymentId, versionId, input));
+        }
         public CompletableFuture<Run> get(String runId) { return async(() -> sync.runs().get(runId)); }
         public CompletableFuture<Run> waitFor(String runId) { return async(() -> sync.runs().waitFor(runId)); }
         public CompletableFuture<Run> waitFor(String runId, Duration timeout, Duration pollInterval) {

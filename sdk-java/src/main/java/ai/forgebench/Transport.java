@@ -12,6 +12,7 @@ import ai.forgebench.errors.PermissionDeniedException;
 import ai.forgebench.errors.RateLimitException;
 import ai.forgebench.errors.ServerException;
 import ai.forgebench.errors.ValidationException;
+import ai.forgebench.errors.WorkspaceOnDataPlaneException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -44,6 +45,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 
+import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
 
 /**
@@ -94,31 +96,42 @@ final class Transport {
     // Headroom over a long poll's server-side wait for the round trip itself.
     private static final Duration LONG_POLL_SLACK = Duration.ofSeconds(15);
 
-    private final String baseUrl;
+    private final Addresses addresses;
     private final Duration timeout;
     private final Duration streamTimeout;
     private final int maxRetries;
     private final Map<String, String> headers;
     private final HttpClient client;
 
+    /** A transport with one address. */
     Transport(String apiKey, String baseUrl, Duration timeout, Duration streamTimeout, int maxRetries,
               Map<String, String> defaultHeaders, HttpClient httpClient) {
-        // A single trailing slash so paths join onto it as a directory.
-        this.baseUrl = baseUrl.replaceAll("/+$", "") + "/";
+        this(apiKey, baseUrl, null, timeout, streamTimeout, maxRetries, defaultHeaders, httpClient);
+    }
+
+    Transport(String apiKey, String baseUrl, String controlUrl, Duration timeout, Duration streamTimeout,
+              int maxRetries, Map<String, String> defaultHeaders, HttpClient httpClient) {
         this.timeout = timeout;
         this.streamTimeout = streamTimeout;
         this.maxRetries = Math.max(0, maxRetries);
         this.headers = buildHeaders(apiKey, defaultHeaders);
-        this.client = httpClient != null ? httpClient : HttpClient.newBuilder()
+        this.client = httpClient != null ? httpClient : newClient(timeout);
+        this.addresses = new Addresses(baseUrl, controlUrl, client, headers);
+    }
+
+    private static HttpClient newClient(Duration timeout) {
+        HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(timeout)
                 // HTTP/1.1 like the Python SDK: no h2c upgrade dance against a
                 // plaintext local stack.
-                .version(HttpClient.Version.HTTP_1_1)
-                .build();
+                .version(HttpClient.Version.HTTP_1_1);
+        SSLContext trust = Trust.context(System.getenv(Trust.CA_BUNDLE_ENV));
+        if (trust != null) builder.sslContext(trust);
+        return builder.build();
     }
 
     String baseUrl() {
-        return baseUrl;
+        return addresses.baseUrl();
     }
 
     private static Map<String, String> buildHeaders(String apiKey, Map<String, String> extra) {
@@ -174,10 +187,15 @@ final class Transport {
         boolean keyed = mintsIdempotencyKey(method, path);
         Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
         String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
-        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, false, longPoll, null, null);
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, false, longPoll, null, null, false);
         HttpResponse<byte[]> resp;
         try {
             resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), idempotent || keyed, key);
+            if (resp.statusCode() / 100 != 2 && addresses.readsFromControl(method, path, req.uri(),
+                    errorFor(resp.statusCode(), resp.headers(), resp.body()))) {
+                resp = heldByControl(
+                        buildRequest(method, path, null, params, sent, false, longPoll, null, null, true), resp);
+            }
             raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
         } catch (ForgebenchException e) {
             if (key != null) e.setIdempotencyKey(key);
@@ -189,6 +207,16 @@ final class Transport {
             return Json.READER.readTree(body);
         } catch (IOException e) {
             throw new ForgebenchException("control plane returned a non-JSON body: " + e.getMessage(), e);
+        }
+    }
+
+    /** The control plane's copy of a run or task, or {@code planeAnswer} when it has none to give. */
+    private HttpResponse<byte[]> heldByControl(HttpRequest read, HttpResponse<byte[]> planeAnswer) {
+        try {
+            HttpResponse<byte[]> resp = send(read, HttpResponse.BodyHandlers.ofByteArray(), false, null);
+            return resp.statusCode() / 100 == 2 ? resp : planeAnswer;
+        } catch (ForgebenchException e) {
+            return planeAnswer;
         }
     }
 
@@ -207,7 +235,8 @@ final class Transport {
      */
     HttpResponse<byte[]> requestRaw(String method, String path, Object jsonBody, byte[] rawBody,
                                     String rawContentType, Map<String, String> extraHeaders) {
-        HttpRequest req = buildRequest(method, path, jsonBody, null, extraHeaders, false, null, rawBody, rawContentType);
+        HttpRequest req = buildRequest(method, path, jsonBody, null, extraHeaders, false, null, rawBody, rawContentType,
+                false);
         HttpResponse<byte[]> resp = send(req, HttpResponse.BodyHandlers.ofByteArray(), false, null);
         raiseForResponse(resp.statusCode(), resp.headers(), resp.body());
         return resp;
@@ -255,7 +284,7 @@ final class Transport {
         boolean keyed = mintsIdempotencyKey(method, path);
         Map<String, String> sent = withIdempotencyKey(keyed, extraHeaders);
         String key = keyed ? headerValue(sent, IDEMPOTENCY_KEY_HEADER) : null;
-        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, true, null, null, null);
+        HttpRequest req = buildRequest(method, path, jsonBody, params, sent, true, null, null, null, false);
         HttpResponse<StreamBody> resp;
         StreamBody body;
         try {
@@ -368,9 +397,9 @@ final class Transport {
 
     private HttpRequest buildRequest(String method, String path, Object jsonBody, Map<String, ?> params,
                                      Map<String, String> extraHeaders, boolean stream, Duration longPoll,
-                                     byte[] rawBody, String rawContentType) {
+                                     byte[] rawBody, String rawContentType, boolean fromControl) {
         Duration t = longPoll == null ? timeout : max(timeout, longPoll.plus(LONG_POLL_SLACK));
-        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(fullUrl(path, params)))
+        HttpRequest.Builder b = HttpRequest.newBuilder(URI.create(fullUrl(path, params, fromControl)))
                 // For a stream this bounds only the wait for response headers.
                 .timeout(t);
         headers.forEach(b::setHeader);
@@ -397,8 +426,8 @@ final class Transport {
         return b.build();
     }
 
-    private String fullUrl(String path, Map<String, ?> params) {
-        StringBuilder url = new StringBuilder(baseUrl).append(path.replaceAll("^/+", ""));
+    private String fullUrl(String path, Map<String, ?> params, boolean fromControl) {
+        StringBuilder url = new StringBuilder(addresses.resolve(path, fromControl));
         if (params != null) {
             char sep = '?';
             for (Map.Entry<String, ?> e : params.entrySet()) {
@@ -601,7 +630,11 @@ final class Transport {
                     return new TokenCapExceededException(message, status, code, body, requestId);
                 }
                 return new BudgetExceededException(message, status, code, body, requestId);
-            case 403: return new PermissionDeniedException(message, status, code, body, requestId);
+            case 403:
+                if ("workspace_on_data_plane".equals(code)) {
+                    return new WorkspaceOnDataPlaneException(message, status, code, body, requestId);
+                }
+                return new PermissionDeniedException(message, status, code, body, requestId);
             case 404: return new NotFoundException(message, status, code, body, requestId);
             case 409: return new ConflictException(message, status, code, body, requestId);
             case 422: return new ValidationException(message, status, code, body, requestId);

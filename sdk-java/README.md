@@ -28,12 +28,12 @@ Not published to Maven Central — install from the public SDK repo through
 <dependency>
   <groupId>com.github.seedlinglabs</groupId>
   <artifactId>forgebench-sdk</artifactId>
-  <version>java-v1.3.0</version>
+  <version>java-v1.5.0</version>
 </dependency>
 ```
 
 Gradle: `maven { url 'https://jitpack.io' }` and
-`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.3.0'`. Pick the
+`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.5.0'`. Pick the
 version from [Releases](https://github.com/seedlinglabs/forgebench-sdk/releases)
 (`java-vX.Y.Z`).
 
@@ -399,7 +399,7 @@ Every non-2xx response is a typed, unchecked exception (all extend
 |---|---|
 | 401 | `AuthenticationException` |
 | 402 | `BudgetExceededException` — budget gate fired, nothing spent (`TokenCapExceededException`, a subclass, when a token cap fired: `getLevel()`, `getPeriod()`, `getUsedTokens()`, `getLimitTokens()`) |
-| 403 | `PermissionDeniedException` |
+| 403 | `PermissionDeniedException` (`WorkspaceOnDataPlaneException` when the code is `workspace_on_data_plane`) |
 | 404 | `NotFoundException` |
 | 409 | `ConflictException` |
 | 422 | `ValidationException` |
@@ -436,6 +436,66 @@ Forgebench.builder()
     .httpClient(myHttpClient)   // proxy, SSL context, executor
     .build();
 ```
+
+## Workspaces with a data plane (1.5.0)
+
+If your workspace runs its own data plane, the app has two addresses:
+
+```java
+Forgebench.builder()
+    .baseUrl("https://forgebench.internal.example.com")  // your data plane, or $FORGEBENCH_BASE_URL
+    .controlUrl("https://api.forgebench.ai")             // the control plane, or $FORGEBENCH_CONTROL_URL
+    .build();
+```
+
+- **To `baseUrl`:** chat, audio, agent tools, tracing and `whoami`. Your prompts and traces go there.
+- **To `controlUrl`:** `agents()` (apart from runs and tasks below), `workflows()`, `environments()`,
+  `voice()` administration and `meteringSummary`. Also reading a run or task it already holds: `runs().get`,
+  `runs().waitFor` and `agents().task`.
+- **Not available on your own deployment yet:** `runs().createPinned`, and `agents().run` with `MessageRunParams` and
+  `runStream`, throw `FeatureNotOnDataPlaneException`.
+- **Agent runs** (`runs().create`/`get`/`waitFor`, and `agents().run` without a message) go to `baseUrl` when your
+  data plane's `/health` lists `agent_runs`. Only agents bound to AgentCore run there. When it does not list them,
+  reads come from `controlUrl` and creating a run throws `FeatureNotOnDataPlaneException`, sending nothing. A run
+  made before your workspace moved is not on your plane, so `runs().get` then reads it from `controlUrl`; only the
+  run id goes there. The client keeps the list for its life: restart running apps after agent runs are turned on. A
+  run is never resent for you after a timeout, a dropped connection or a `5xx`, because the agent may have acted
+  already.
+- **Agent tasks** (`call`/`task`/`cancel`/`nextTask`/`reply`/`serve` on `agents()`) go to `baseUrl` when your data
+  plane's `/health` lists `agent_tasks`. When it does not, `agents().task` reads from `controlUrl` and the others
+  throw `FeatureNotOnDataPlaneException`, sending nothing. A task opened before your workspace moved is not on your
+  plane, so `agents().task` then reads it from `controlUrl`. The client keeps the list for its life: restart running
+  apps after agent tasks are turned on.
+  That read of an old task sends the callee's name and the task id, never content, to `controlUrl`; an app that needs
+  no old tasks, and no other control-plane method, can leave `controlUrl` out.
+  If `controlUrl` cannot be reached, or answers an error such as 401 or 5xx, that read ends with your plane's own
+  "not found" or refusal.
+  And while your plane cannot be reached, reading an older run or task fails too, although the control plane holds it.
+
+Your plane can refuse a run: `PermissionDeniedException` (`getCode()` `feature_not_on_data_plane`: not turned on for
+this workspace; `agent_runs_stopped`: no new runs; `agent_invoke_refused`: this key may not run this agent),
+`ConflictException` (`agent_not_on_runtime`, `runtime_halted`, `runtime_not_allowed`, `agent_run_storage_full`),
+`ApiException` (413, `agent_run_input_too_large`) or `ServerException` (503: `agent_runtime_busy`, send it again
+shortly; `agent_runtime_unavailable`, ask your administrator).
+
+Your plane can refuse a task: `PermissionDeniedException` (`getCode()` `feature_not_on_data_plane`: not turned on for
+this workspace; `agent_tasks_stopped`: no new tasks), `ServerException` (`agent_tasks_recovering`: send it again in a
+minute, it is not resent for you) or `ConflictException` (`agent_task_storage_full`,
+`push_delivery_not_on_data_plane`). `serve` throws a refused claim and stops.
+
+A control address needs a base address too: `controlUrl` without `baseUrl` is refused, and only
+`FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
+even when the `baseUrl` you pass is not a data plane, so unset it for local use.
+
+The key is sent only to these two addresses. Without `controlUrl`, a control-plane method throws
+`ControlUrlRequiredException` and is not sent. To tell, the SDK asks an `https` `baseUrl` other than
+`api.forgebench.ai` for its `/health`, without the key, before the first such, task or run method, and keeps the
+answer for the life of the client. A check that gets no answer, a `429` or a `5xx` is repeated on the next call; one
+that is refused or unreadable (a login page, say) is repeated after 60 seconds. A proxy in front of your data plane
+must let `/health` through. If you have no data plane, you don't need `controlUrl`.
+
+A control plane that refuses a call for a workspace with a data plane throws `WorkspaceOnDataPlaneException`;
+`getDataPlaneOrigin()` names the address to use as `baseUrl`. The SDK does not resend the call there.
 
 ## Example and tests
 

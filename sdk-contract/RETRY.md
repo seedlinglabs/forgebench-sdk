@@ -4,6 +4,18 @@ One contract for `sdk-py`, `sdk-ts` and `sdk-java`. The machine-readable form is
 [`retry.json`](retry.json); each SDK's test suite loads it and runs the same
 table of cases, so drift fails CI.
 
+Two more shared fixtures sit beside it, checked the same way by each SDK's
+contract-parity test:
+
+- [`errors.json`](errors.json): which public error class each HTTP status maps
+  to in each SDK, how error bodies are parsed into a code and message, and how
+  `Retry-After` is read.
+- [`streaming.json`](streaming.json): how SSE wire chunks are framed into events.
+
+Changing any of the three files means changing all three SDKs in the same pull
+request. Each SDK's Nx `test` target lists `packages/sdk-contract/*.json` as an
+input, so an edit to any of them reruns all three suites.
+
 | Request | Retry on status | Retry on transport error |
 |---|---|---|
 | Read (`GET`, `PUT`, `DELETE`) | 408, 425, 429, 500, 502, 503, 504 | connect failure, read timeout, connection reset |

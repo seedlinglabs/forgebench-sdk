@@ -215,6 +215,8 @@ export type RunStatus = "queued" | "running" | "succeeded" | "failed";
 
 export interface CreateRunRequest {
   agent_id?: string | null;
+  deployment_id?: string | null;
+  deployment_version_id?: string | null;
   model?: string;
   input?: Record<string, unknown>;
 }
@@ -222,6 +224,7 @@ export interface CreateRunRequest {
 export interface RunInfo {
   id: string;
   agent_id: string | null;
+  deployment_version_id?: string | null;
   status: string;
   model: string;
   input: Record<string, unknown>;
@@ -269,6 +272,7 @@ export type DeploymentStatus = "active" | "paused" | "archived";
 export interface CreateDeploymentRequest {
   agent_id: string;
   name: string;
+  allow_historical_versions?: boolean;
   config?: Record<string, unknown>;
 }
 
@@ -276,6 +280,7 @@ export interface DeploymentInfo {
   id: string;
   agent_id: string;
   name: string;
+  allow_historical_versions?: boolean;
   status: string;
   config: Record<string, unknown>;
   created_at: string;
@@ -672,6 +677,11 @@ export interface WorkflowEdgeInfo {
 export interface WorkflowDetail extends WorkflowInfo {
   steps: WorkflowStepInfo[];
   edges: WorkflowEdgeInfo[];
+  /** Set for a workspace with a data plane, now or recently (`left_plane`, `reinstalled`, `on_plane`): observed
+   *  counts between agents are then incomplete, and a missing count is not zero. */
+  links_missing?: "left_plane" | "reinstalled" | "on_plane" | null;
+  /** With `links_missing`: the longest window a data plane counts links for. */
+  links_max_days?: number | null;
 }
 
 export interface WorkflowStepCredential {
@@ -698,6 +708,8 @@ export interface WorkflowChecks {
   slug: string;
   checks: WorkflowCheck[];
   step_setup_checks?: Record<string, WorkflowCheck[]>;
+  /** Set when the checks about connections are `skipped`: they were not run. */
+  links_missing?: "left_plane" | "reinstalled" | "on_plane" | null;
 }
 
 /** What a workflow, step or edge removal reports about agent-to-agent bindings. */
@@ -736,7 +748,7 @@ export interface WorkflowSuggestionEdge {
   kind: "sequence" | "task";
   /** Where the scanner saw it; empty for a traffic-only edge. */
   code: { framework?: string; kind?: string; via?: string; file?: string | null; line?: number | null }[];
-  /** `null` = not seen in traffic yet. */
+  /** `null` = not seen in traffic yet; with the suggestion's `links_missing` set, not known. */
   observed: { count: number; refused: number; last_at: string | null } | null;
   binding: "live" | "pending" | "none";
 }
@@ -753,6 +765,8 @@ export interface WorkflowSuggestion {
   observed_calls: number;
   confirmed_by_traffic: boolean;
   can_accept: boolean;
+  /** Set when observed traffic is incomplete: an edge without it is not known. */
+  links_missing?: "left_plane" | "reinstalled" | "on_plane" | null;
 }
 
 export interface AcceptWorkflowSuggestionRequest {

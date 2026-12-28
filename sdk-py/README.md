@@ -4,7 +4,7 @@ Official Python client for the **Forgebench** control plane. A thin,
 dependency-light wrapper (only [`httpx`](https://www.python-httpx.org/)) over the
 api-key (`sk_...`) surface — Forgebench's permanent programmatic path.
 
-Every call rides the **governed chokepoint**: the request is authenticated,
+Model calls use the **governed chokepoint**: the request is authenticated,
 tenant-isolated via Postgres Row-Level Security, **budget-gated before any
 provider call** (an over-budget request returns HTTP `402` *before* tokens are
 spent), then metered and written to a per-tenant hash-chained audit log. The SDK
@@ -91,8 +91,8 @@ print(stream.trace_id, stream.call_id)  # set once the response starts
 
 Mark the steps you want to see and every run becomes one nested trace — the
 agent, its functions and tools, and each model call (with tokens and cost)
-under the step that made it. Steps are sent in the background with the same
-API key; no other keys or setup. The SDK only writes traces — read them in the
+under the step that made it. These SDK observations are sent in the background with the runtime
+API key. The separate content-free OTel exporter below requires a telemetry key. The SDK only writes traces — read them in the
 console.
 
 ```python
@@ -511,7 +511,8 @@ Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
 `Forgebench(...)` / `AsyncForgebench(...)` accept:
 
 - `api_key` — bearer `sk_...` key (default: `$FORGEBENCH_API_KEY`).
-- `base_url` — control-plane URL (default: `$FORGEBENCH_BASE_URL` or `https://api.forgebench.ai`; use `http://localhost:8000` for local dev).
+- `base_url` — where the app talks: the control plane, or your data plane if the workspace has one (default: `$FORGEBENCH_BASE_URL` or `https://api.forgebench.ai`; use `http://localhost:8000` for local dev).
+- `control_url` — the control plane, only for a workspace with a data plane (default: `$FORGEBENCH_CONTROL_URL`; see below).
 - `timeout` — per-request timeout in seconds (default `60`).
 - `max_retries` — bounded retries with backoff (default `2`). Reads retry on
   `408`/`425`/`429`/`5xx`, read timeouts and network errors (shared contract:
@@ -533,6 +534,66 @@ Each `APIError` carries `.status_code`, `.code`, `.message`, `.body`, and
 Client-supplied `api_key` / `api_base` are never manufactured by the SDK; the
 chokepoint strips them server-side regardless. Provider credentials live only in
 Forgebench's per-tenant encrypted vault.
+
+## Workspaces with a data plane (1.5.0)
+
+If your workspace runs its own data plane, the app has two addresses:
+
+```bash
+export FORGEBENCH_BASE_URL=https://forgebench.internal.example.com   # your data plane
+export FORGEBENCH_CONTROL_URL=https://api.forgebench.ai              # the control plane
+```
+
+(or `Forgebench(base_url=..., control_url=...)`, the same on `SkillsHook`.)
+
+- **To `base_url`:** chat, audio, agent tools, tracing and `whoami`. Your prompts and traces go there.
+- **To `control_url`:** `agents.*` (apart from the runs and tasks below), `workflows.*`,
+  `environments.*`, `skills.*` and `SkillsHook`, `voice.*` administration and `metering_summary`. Also reading a
+  run or task it already holds: `runs.get`, `runs.wait` and `agents.task`.
+- **Not available on your own deployment yet:** `agents.run` with a `message`, and a pinned run (`runs.create` with
+  `deployment_version_id`), raise `FeatureNotOnDataPlaneError`.
+- **Agent runs** (`runs.create`/`get`/`wait` and `agents.run` without a `message`) go to `base_url` when your data
+  plane's `/health` lists `agent_runs`. Only agents bound to AgentCore run there. When it does not list them,
+  `runs.get` and `runs.wait` read from `control_url` and creating a run raises `FeatureNotOnDataPlaneError`, sending
+  nothing. A run made before your workspace moved is not on your plane, so `runs.get` then reads it from
+  `control_url`; only the run id goes there. The client keeps the list for its life: restart running apps after
+  agent runs are turned on. A run is never resent for you after a timeout, a dropped connection or a `5xx`, because
+  the agent may have acted already.
+- **Agent tasks** (`agents.call`/`task`/`cancel`/`next_task`/`reply`/`serve`) go to `base_url` when your data
+  plane's `/health` lists `agent_tasks`. When it does not, `agents.task` reads from `control_url` and the others
+  raise `FeatureNotOnDataPlaneError`, sending nothing. A task opened before your workspace moved is not on your
+  plane, so `agents.task` then reads it from `control_url`. The client keeps the list for its life: restart running
+  apps after agent tasks are turned on.
+  That read of an old task sends the callee's name and the task id, never content, to `control_url`; an app that needs
+  no old tasks, and no other control-plane method, can leave `control_url` out.
+  If `control_url` cannot be reached, or answers an error such as 401 or 5xx, that read ends with your plane's own
+  "not found" or refusal.
+  And while your plane cannot be reached, reading an older run or task fails too, although the control plane holds it.
+
+Your plane can refuse a run: `PermissionDeniedError` (`code` `feature_not_on_data_plane`: not turned on for this
+workspace; `agent_runs_stopped`: no new runs; `agent_invoke_refused`: this key may not run this agent), `ConflictError`
+(`agent_not_on_runtime`, `runtime_halted`, `runtime_not_allowed`, `agent_run_storage_full`), `APIError` (413,
+`agent_run_input_too_large`) or `ServerError` (503: `agent_runtime_busy`, send it again shortly;
+`agent_runtime_unavailable`, ask your administrator).
+
+Your plane can refuse a task: `PermissionDeniedError` (`code` `feature_not_on_data_plane`: not turned on for this
+workspace; `agent_tasks_stopped`: no new tasks), `ServerError` (`agent_tasks_recovering`: send it again in a minute,
+it is not resent for you) or `ConflictError` (`agent_task_storage_full`, `push_delivery_not_on_data_plane`). `serve`
+raises a refused claim and stops.
+
+A control address needs a base address too: `control_url` without `base_url` is refused, and only
+`FORGEBENCH_CONTROL_URL=https://api.forgebench.ai` alone keeps working, with a warning. `FORGEBENCH_CONTROL_URL` wins
+even when the `base_url` you pass is not a data plane, so unset it for local use.
+
+The key is sent only to these two addresses. Without `control_url`, a control-plane method raises
+`ControlURLRequiredError` and is not sent. To tell, the SDK asks an `https` `base_url` other than
+`api.forgebench.ai` for its `/health`, without the key, before the first such, task or run method, and keeps the
+answer for the life of the client. A check that gets no answer, a `429` or a `5xx` is repeated on the next call; one
+that is refused or unreadable (a login page, say) is repeated after 60 seconds. A proxy in front of your data plane
+must let `/health` through. If you have no data plane, you don't need `control_url`.
+
+A control plane that refuses a call for a workspace with a data plane raises `WorkspaceOnDataPlaneError` (403);
+`data_plane_origin` names the address to use as `base_url`. The SDK does not resend the call there.
 
 ## Full example
 
@@ -557,3 +618,89 @@ pytest          # offline unit tests (HTTP mocked with respx)
 
 Apache-2.0 — permissive, passes the Forgebench dependency license gate. The sole
 runtime dependency, `httpx`, is BSD-3-Clause.
+
+### CrewAI and LangGraph agents
+
+In SDK 1.4.0 and later, use `forgebench.frameworks.AgentConnection` to configure
+one model client per
+agent with that agent's credential and explicit conversation/run identity.
+It accepts the gateway root or `/v1` and avoids process-wide environment changes.
+See [first onboarding and coverage](FRAMEWORKS.md) and the
+[runnable two-agent example](examples/framework_agents.py). Framework packages
+are optional; install `langgraph langchain-openai` or `crewai[litellm]` separately.
+
+If your installed release does not include `AgentConnection`, use the
+[framework-native setup](https://forgebench.ai/docs/frameworks) instead.
+
+## Content-free external telemetry
+
+This optional adapter projects spans before transmission. It replaces names,
+resources and scope metadata, removes events, links, status descriptions and
+arbitrary attributes, and keeps structural IDs, timing, kind and status. It keeps
+only the allowed `operation.kind` and `transport` attributes plus its schema
+marker on the wire. The ingest API discards all attributes before storage.
+Do not encode secrets or customer data in trace IDs or span IDs.
+
+Install from the SDK source containing `otel-content-free` in `pyproject.toml`.
+The current source is SDK 1.5.0 with OTel 1.38.0 pinned in this extra. From this
+package directory:
+
+```bash
+python -m pip install '.[otel-content-free]'
+```
+
+The base SDK needs only httpx. Installing it without this extra does not install
+OTel. Use the [telemetry setup](https://forgebench.ai/docs/integrate/agents#send-content-free-telemetry)
+to create a telemetry-only key on your existing Agent. Keep its normal runtime
+key. Copy **Exporter endpoint** from the Console's Agent **Connect → Telemetry**
+section into `FORGEBENCH_TELEMETRY_ENDPOINT`, including the full
+`/v1/external-telemetry/traces` path. Set `FORGEBENCH_TELEMETRY_KEY` to the
+separate exporter secret. Telemetry and external connection metadata use the
+control plane; keep `FORGEBENCH_BASE_URL` on your model/MCP runtime gateway,
+which may use a dedicated data plane. Your runtime owns all execution.
+
+```python
+import os
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.exporter.otlp.proto.http import Compression
+from forgebench.tracing.otel_content_free import ContentFreeExporter
+
+exporter = ContentFreeExporter(OTLPSpanExporter(
+    endpoint=os.environ["FORGEBENCH_TELEMETRY_ENDPOINT"],
+    headers={"Authorization": "Bearer " + os.environ["FORGEBENCH_TELEMETRY_KEY"]},
+    compression=Compression.NoCompression,
+    timeout=10,
+))
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(exporter, max_export_batch_size=64))
+tracer = provider.get_tracer("customer-runtime")
+try:
+    with tracer.start_as_current_span("agent-step") as span:
+        span.set_attribute("operation.kind", "agent")
+        trace_id = format(span.get_span_context().trace_id, "032x")
+        # Run your own agent code here. Do not add secrets to span metadata.
+    provider.force_flush()
+finally:
+    provider.shutdown()
+```
+
+The API accepts uncompressed OTLP HTTP protobuf, up to 64 KiB and 128 spans per
+request. Keep batches small enough for both limits. `trace_id` is the 32-character
+lowercase hex ID used to query `/v1/external-telemetry/receipts` with an authorized
+trace-reader credential. The exporter key cannot read receipts, call models,
+route MCP tools, submit connection reports or manage keys.
+
+A successful export means structural telemetry was accepted, not that your code
+or a remote mutation succeeded. Receipts expire after seven days. Agent or tenant
+erasure removes these operational records, while billing and audit have separate
+retention. The adapter provides standard OTel export, without automatic instrumentation for each agent framework.
+
+Rotate with `POST /v1/keys/{id}/rotate`, using a permitted management credential.
+Rotation returns a new secret for the same key ID and invalidates the old secret
+immediately, without changing the runtime key. Update the exporter secret and
+recreate this exporter or restart its process. Its constructor captures the
+header value and does not reload environment variables. Revoke with
+`POST /v1/keys/{id}/revoke`. Agent-wide revocation or retirement invalidates both
+purposes, and restoration does not reactivate old keys.

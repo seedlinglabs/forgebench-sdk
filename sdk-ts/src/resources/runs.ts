@@ -12,7 +12,7 @@ export class RunsResource {
 
   /** Enqueue a run. Executes through the same governed (budget/audit/meter) path. */
   async create(body: CreateRunRequest): Promise<RunInfo> {
-    return this.transport.request<RunInfo>(BASE, { method: "POST", body });
+    return this.transport.request<RunInfo>(body.deployment_version_id == null ? BASE : BASE + "/pinned", { method: "POST", body });
   }
 
   /** Fetch the current state of a run. */
