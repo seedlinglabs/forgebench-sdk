@@ -45,7 +45,7 @@ public final class Workflows {
                 Map.of("environment", environment), null));
     }
 
-    /** Place every step agent of a workflow that is in no environment into {@code environment}, together (Pro or Enterprise). */
+    /** Place every step agent of a workflow that is in no environment into {@code environment}, together (Team or Enterprise). */
     public Map<String, Object> placeEnvironment(String slug, String environment) {
         return Transport.toMap(t.request("POST", "/v1/workflows/" + Transport.seg(slug) + "/environment",
                 Map.of("environment", environment), null, null));
@@ -75,7 +75,7 @@ public final class Workflows {
      * ({@code [{name, model, ...}]}; or {@code {agent_id, name?}} to attach an existing agent, which
      * gets no new key and a null {@code credential}), optional {@code slug}, {@code description},
      * {@code edges} ({@code [{from, to, kind}]}, kind {@code sequence} or {@code task}) and
-     * {@code environment} (a slug; Pro/Enterprise; attached agents must already be in it) and
+     * {@code environment} (a slug; Team/Enterprise; attached agents must already be in it) and
      * {@code issue_credential} ({@code false} registers every agent sealed). The raw keys are in
      * {@code credentials[].credential.api_key}, once. Null values are dropped.
      */

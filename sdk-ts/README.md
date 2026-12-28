@@ -404,7 +404,7 @@ await fb.voice.assets.update(assetId, { expires_at: null }); // null clears a fi
 ## Environments
 
 Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
-admin on a Pro or Enterprise plan (402 `plan_required`).
+admin on a Team or Enterprise plan (402 `plan_required`).
 
 ```ts
 await fb.environments.create({ name: "Dev" });

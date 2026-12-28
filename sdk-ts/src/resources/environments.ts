@@ -1,6 +1,6 @@
 /**
  * Environments — `/v1/environments`: the named stages (dev, staging, prod) agents are placed in.
- * Reads work on any plan; writes need an admin on a Pro or Enterprise plan (402 `plan_required`).
+ * Reads work on any plan; writes need an admin on a Team or Enterprise plan (402 `plan_required`).
  */
 
 import type { Transport } from "../http.js";

@@ -308,7 +308,7 @@ run.rootCallId();
 ### Environments
 
 Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
-admin on a Pro or Enterprise plan (402 `plan_required`). Records are plain maps.
+admin on a Team or Enterprise plan (402 `plan_required`). Records are plain maps.
 
 ```java
 fb.environments().create("Dev", null, false);

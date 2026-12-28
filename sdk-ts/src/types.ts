@@ -587,7 +587,7 @@ export interface RegisterAgentRequest extends CreateAgentRequest {
   allowed_models?: string[] | null;
   /** `false` registers the agent SEALED (no secret in the response). Default true. */
   issue_credential?: boolean;
-  /** Environment slug to create the agent in (Pro/Enterprise). */
+  /** Environment slug to create the agent in (Team/Enterprise). */
   environment?: string | null;
 }
 
@@ -632,7 +632,7 @@ export interface RegisterWorkflowRequest {
   edges?: WorkflowEdgeSpec[];
   /** `false` registers every step's agent SEALED (no keys in the response). Default true. */
   issue_credential?: boolean;
-  /** Environment slug the steps live in (Pro/Enterprise). Attached agents must already be in it. */
+  /** Environment slug the steps live in (Team/Enterprise). Attached agents must already be in it. */
   environment?: string | null;
 }
 
@@ -805,7 +805,7 @@ export interface EnvironmentInfo {
 
 export interface EnvironmentList {
   environments: EnvironmentInfo[];
-  /** Reads work on any plan; writes need Pro or Enterprise (402 `plan_required`). */
+  /** Reads work on any plan; writes need Team or Enterprise (402 `plan_required`). */
   entitlement: { allowed: boolean; required_plan: string | null };
 }
 

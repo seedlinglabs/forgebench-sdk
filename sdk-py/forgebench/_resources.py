@@ -453,7 +453,7 @@ class Agents:
         """Place an environment-less agent in ``environment`` (same agent, same key; ``mode`` ``"placed"``), or add an
         instance of it to another (a new agent and key with its own budget; ``mode`` ``"added"``). An added instance's
         raw key is in ``credential`` ONCE unless ``issue_credential=False``; ``not_carried_over`` lists what was left behind.
-        Environments need a Pro or Enterprise plan (402 ``plan_required``)."""
+        Environments need a Team or Enterprise plan (402 ``plan_required``)."""
         body = _omit_none(
             environment=environment, monthly_budget_usd=monthly_budget_usd, monthly_token_limit=monthly_token_limit
         )
@@ -1311,7 +1311,7 @@ def _check_keys(slug: str, keys: Mapping[str, str]) -> Dict[str, str]:
 
 class Environments:
     """``/v1/environments``: the named stages (dev, staging, prod) agents are placed in. Reads work on any plan;
-    writes need an admin on a Pro or Enterprise plan (402 ``plan_required``). ``list`` returns
+    writes need an admin on a Team or Enterprise plan (402 ``plan_required``). ``list`` returns
     ``{"environments": [...], "entitlement": {"allowed", "required_plan"}}``."""
 
     def __init__(self, transport: SyncTransport) -> None:

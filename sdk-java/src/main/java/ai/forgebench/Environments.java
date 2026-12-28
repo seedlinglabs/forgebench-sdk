@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * Environments ({@code /v1/environments}): the named stages (dev, staging, prod) agents are placed in.
- * Reads work on any plan; writes need an admin on a Pro or Enterprise plan (402 {@code plan_required}).
+ * Reads work on any plan; writes need an admin on a Team or Enterprise plan (402 {@code plan_required}).
  * Records are plain maps with the server's snake_case keys.
  */
 public final class Environments {

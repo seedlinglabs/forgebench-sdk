@@ -138,7 +138,7 @@ export class AgentsResource {
 
   /**
    * Place an environment-less agent in `environment` (same agent, same key; `mode: "placed"`), or add an instance of
-   * it to another (new agent and key with its own budget; `mode: "added"`, raw key in `credential` ONCE). Pro or Enterprise.
+   * it to another (new agent and key with its own budget; `mode: "added"`, raw key in `credential` ONCE). Team or Enterprise.
    */
   async addToEnvironment(agentId: string, body: AddToEnvironmentRequest): Promise<AddToEnvironmentResult> {
     const { issue_credential, ...rest } = body;
