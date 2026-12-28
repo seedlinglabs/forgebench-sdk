@@ -36,6 +36,8 @@ Documentation = "https://forgebench.ai/docs/sdk-python"
 Source = "https://github.com/seedlinglabs/forgebench-sdk"
 
 [project.optional-dependencies]
+# Signing chats and checking end users (forgebench.agent_identity). Apache-2.0 or BSD-3-Clause.
+agents = ["cryptography>=42"]
 # OTel 1.38 is the last qualified line here retaining SDK Python 3.9 support.
 # Exporter wire compatibility with the API's existing proto 1.42.1 is tested.
 otel-content-free = [
@@ -47,6 +49,7 @@ dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "respx>=0.21",
+    "cryptography>=42",
 ]
 
 [tool.hatch.build.targets.wheel]

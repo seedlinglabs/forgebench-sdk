@@ -1,0 +1,16 @@
+{
+  "comment": "The two signed statements about an end user. The deployment checks the first and makes the second (apps/control-plane/app/agent_runtime: statements.py, subject_token.py). Header and claims hold exactly these fields.",
+  "header": ["alg", "kid", "typ"],
+  "lifetime_seconds": 60,
+  "opening": {
+    "typ": "forgebench-open+jws",
+    "kid": "sha256: and the hex SHA-256 of the public key's DER form",
+    "claims": ["agent", "aud", "channel", "end_user", "environment", "exp", "iat", "jti", "level", "subject", "workspace"]
+  },
+  "subject": {
+    "typ": "forgebench-subject+jws",
+    "meta_key": "ai.forgebench/subject",
+    "keys_path": "/v1/agent-runtime/subject-keys",
+    "claims": ["agent", "aud", "environment", "exp", "iat", "iss", "jti", "level", "session", "subject", "tool", "workspace"]
+  }
+}

@@ -365,6 +365,47 @@ The gateway does not rely on the hook. With the agent's
 `config.skill_hooks.enforcement` set to `inject`, a call missing a mandatory skill
 gets it added; with `block`, it is refused with 403 `mandatory_skills_missing`.
 
+### Who the end user of a chat is
+
+For agents that answer chats on your own deployment. Your backend says who is chatting
+and signs it; your tool server checks it before it reads anybody's data. The model never
+sees it. Both run on a server, never in a browser.
+
+```ts
+import { ChatSigner } from "@seedlinglabs/forgebench-sdk";
+
+// The key: `forgebench agent key new backend.pem`. Its public half goes into your agents file, under `backends`.
+const signer = new ChatSigner({
+  privateKey: await readFile("backend.pem", "utf8"), address: "https://agents.example.com",
+  workspace: WORKSPACE_ID, environment: "prod", agent: AGENT_ID,
+});
+const statement = await signer.open({ endUser: "user-812", subject: { customer: "4711" }, level: "verified" });
+// → "statement" of POST /v1/agents/{agent}/sessions. For one use within 60 seconds: sign a new one for each try.
+```
+
+A deployment that answers 422 for `statement` does not take signed openings yet.
+
+`level` has no default. Say `"verified"` only if the person has signed in with you; a phone
+number alone is `"claimed"`. Every tool that needs the end user gets all of `subject`. Send ids as
+text: a whole number above 2^53 - 1 is refused, because not every language reads it exactly.
+
+```ts
+import { SubjectCheck, fetchSubjectKeys } from "@seedlinglabs/forgebench-sdk";
+
+const check = new SubjectCheck({ // one per tool server; keep it
+  issuer: "https://agents.example.com", audience: "https://orders.example.com/mcp",
+  workspace: WORKSPACE_ID, environment: "prod", accept: "verified",
+  keys: () => fetchSubjectKeys("https://agents.example.com"),
+});
+
+const who = await check.check(params._meta, "list_orders"); // rejects with SubjectRefused: do not answer
+const orders = await ordersOf(who.subject.customer);        // never from the arguments
+```
+
+It refuses a statement for another server, tool or workspace, one that is older than 60
+seconds, and one that was used before. With several processes, give `firstUse` a shared
+memory. `forgebench tool test` checks your server.
+
 ### Voice (1.3.0)
 
 ```ts

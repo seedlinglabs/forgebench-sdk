@@ -63,6 +63,14 @@ from .types import (
     WhoAmI,
     message_parts,
 )
+from .agent_identity import (
+    SUBJECT_META_KEY,
+    ChatSigner,
+    Subject,
+    SubjectCheck,
+    SubjectRefused,
+    fetch_subject_keys,
+)
 from .frameworks import AgentConnection
 from .version import __version__
 
@@ -77,6 +85,13 @@ __all__ = [
     "verify_webhook",
     "__version__",
     "AgentConnection",
+    # who the end user of an agent's chat is
+    "ChatSigner",
+    "Subject",
+    "SubjectCheck",
+    "SubjectRefused",
+    "SUBJECT_META_KEY",
+    "fetch_subject_keys",
     # clients
     "Forgebench",
     "AsyncForgebench",

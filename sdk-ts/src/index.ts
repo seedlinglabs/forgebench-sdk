@@ -47,6 +47,24 @@ export {
 } from "./skills.js";
 export type { Skill, SkillManifest, SkillsHookOptions, HookMessage } from "./skills.js";
 
+// Who the end user of an agent's chat is: signed in your backend, checked in your tool server.
+export {
+  ChatSigner,
+  SubjectCheck,
+  SubjectRefused,
+  fetchSubjectKeys,
+  SUBJECT_META_KEY,
+} from "./agent-identity.js";
+export type {
+  ChatSignerOptions,
+  IdentityLevel,
+  Opening,
+  Subject,
+  SubjectCheckOptions,
+  SubjectKeys,
+  SubjectRefusal,
+} from "./agent-identity.js";
+
 // Streaming/transport helpers (advanced use).
 export { parseSSE, IDEMPOTENCY_KEY_HEADER } from "./http.js";
 export type { Transport, TransportOptions, RequestOptions } from "./http.js";

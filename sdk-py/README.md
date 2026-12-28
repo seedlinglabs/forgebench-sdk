@@ -402,6 +402,47 @@ The gateway does not rely on the hook. With the agent's
 skill gets it added; with `block`, it is refused with 403
 `mandatory_skills_missing`.
 
+### Who the end user of a chat is
+
+For agents that answer chats on your own deployment. Your backend says who is chatting
+and signs it; your tool server checks it before it reads anybody's data. The model never
+sees it. Install the extra: `pip install "forgebench-sdk[agents]"`.
+
+```python
+from forgebench import ChatSigner
+
+# The key: `forgebench agent key new backend.pem`. Its public half goes into your agents file, under `backends`.
+signer = ChatSigner(open("backend.pem").read(), address="https://agents.example.com",
+                    workspace=WORKSPACE_ID, environment="prod", agent=AGENT_ID)
+statement = signer.open(end_user="user-812", subject={"customer": "4711"}, level="verified")
+# → "statement" of POST /v1/agents/{agent}/sessions. For one use within 60 seconds: sign a new one for each try.
+```
+
+A deployment that answers 422 for `statement` does not take signed openings yet.
+
+`level` has no default. Say `"verified"` only if the person has signed in with you; a phone
+number alone is `"claimed"`. Every tool that needs the end user gets all of `subject`. Send ids as
+text: a whole number above 2**53 - 1 is refused, because not every language reads it exactly.
+
+```python
+from forgebench import SubjectCheck, SubjectRefused, fetch_subject_keys
+
+check = SubjectCheck(  # one per tool server; keep it
+    issuer="https://agents.example.com", audience="https://orders.example.com/mcp",
+    workspace=WORKSPACE_ID, environment="prod", accept="verified",
+    keys=lambda: fetch_subject_keys("https://agents.example.com"))
+
+who = check.check(params.get("_meta"), tool="list_orders")   # raises SubjectRefused: do not answer
+orders = orders_of(who.subject["customer"])                  # never from the arguments
+```
+
+With the official MCP SDK the first argument is `ctx.request_context.meta`.
+
+It refuses a statement for another server, tool or workspace, one that is older than 60
+seconds, and one that was used before. With several processes, give `first_use` a shared
+memory. `examples/agent_tool_server.py` is a complete server; `forgebench tool test` checks
+yours.
+
 ### Voice (1.3.0)
 
 ```python
