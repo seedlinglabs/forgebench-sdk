@@ -668,7 +668,7 @@ export interface WorkflowEdgeInfo {
   id?: string | null;
   from: string;
   to: string;
-  kind: "sequence" | "task" | "lineage";
+  kind: "sequence" | "task" | "handover" | "lineage";
   declared: boolean;
   binding?: "live" | "pending" | "missing" | null;
   observed?: Record<string, unknown> | null;
