@@ -53,7 +53,7 @@ export class WorkflowsResource {
     });
   }
 
-  /** Place every step agent of a workflow that is in no environment into `environment`, together (Pro or Enterprise). */
+  /** Place every step agent of a workflow that is in no environment into `environment`, together (Team or Enterprise). */
   placeEnvironment(slug: string, environment: string): Promise<WorkflowDetail> {
     return this.transport.request<WorkflowDetail>(`${BASE}/${p(slug)}/environment`, { method: "POST", body: { environment } });
   }

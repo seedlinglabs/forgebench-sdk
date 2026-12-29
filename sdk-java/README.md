@@ -28,12 +28,12 @@ Not published to Maven Central — install from the public SDK repo through
 <dependency>
   <groupId>com.github.seedlinglabs</groupId>
   <artifactId>forgebench-sdk</artifactId>
-  <version>java-v1.5.0</version>
+  <version>java-v1.5.1</version>
 </dependency>
 ```
 
 Gradle: `maven { url 'https://jitpack.io' }` and
-`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.5.0'`. Pick the
+`implementation 'com.github.seedlinglabs:forgebench-sdk:java-v1.5.1'`. Pick the
 version from [Releases](https://github.com/seedlinglabs/forgebench-sdk/releases)
 (`java-vX.Y.Z`).
 
@@ -308,7 +308,7 @@ run.rootCallId();
 ### Environments
 
 Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
-admin on a Pro or Enterprise plan (402 `plan_required`). Records are plain maps.
+admin on a Team or Enterprise plan (402 `plan_required`). Records are plain maps.
 
 ```java
 fb.environments().create("Dev", null, false);

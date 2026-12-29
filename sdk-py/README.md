@@ -441,7 +441,7 @@ client.voice.assets.update(asset_id, expires_at=None)   # explicit None clears a
 ## Environments
 
 Stages (dev, staging, prod) agents are placed in and promoted through. Reads work on any plan; writes need an
-admin on a Pro or Enterprise plan (402 `plan_required`).
+admin on a Team or Enterprise plan (402 `plan_required`).
 
 ```python
 fb.environments.create(name="Dev")
@@ -642,7 +642,7 @@ marker on the wire. The ingest API discards all attributes before storage.
 Do not encode secrets or customer data in trace IDs or span IDs.
 
 Install from the SDK source containing `otel-content-free` in `pyproject.toml`.
-The current source is SDK 1.5.0 with OTel 1.38.0 pinned in this extra. From this
+The current source is SDK 1.5.1 with OTel 1.38.0 pinned in this extra. From this
 package directory:
 
 ```bash

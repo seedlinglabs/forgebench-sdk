@@ -57,7 +57,7 @@ public final class Agents {
      * Place an environment-less agent in {@code environment} (same agent, same key; {@code mode: "placed"}), or add an
      * instance of it to another (new agent and key, own budget; {@code mode: "added"}, raw key in {@code credential}
      * once). {@code opts} may hold {@code monthly_budget_usd}, {@code monthly_token_limit}, {@code issue_credential}
-     * ({@code false} = sealed); may be null. Needs a Pro or Enterprise plan.
+     * ({@code false} = sealed); may be null. Needs a Team or Enterprise plan.
      */
     public Map<String, Object> addToEnvironment(String agentId, String environment, Map<String, ?> opts) {
         Map<String, Object> body = new java.util.LinkedHashMap<>();
@@ -86,7 +86,7 @@ public final class Agents {
      * Register an agent and its credential ({@code POST /v1/agents/register}) as a map:
      * {@code name} and {@code owner_identity_id} are required; also {@code model},
      * {@code description}, {@code tags}, {@code monthly_budget_usd}, {@code rpm_limit},
-     * {@code daily_limit_usd}, {@code allowed_models}, {@code environment} (a slug; Pro/Enterprise) and {@code issue_credential}
+     * {@code daily_limit_usd}, {@code allowed_models}, {@code environment} (a slug; Team/Enterprise) and {@code issue_credential}
      * ({@code false} registers it sealed). The raw {@code credential.api_key} is returned once.
      * Null values are dropped, so to ask for an unrestricted key leave {@code allowed_models} out
      * and set it in the console.
